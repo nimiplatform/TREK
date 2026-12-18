@@ -7,25 +7,23 @@
 
     <!-- Pre-paint appearance (FOUC fix). External classic script so it runs
          before first paint AND complies with the prod CSP (script-src 'self'). -->
-    <script src="/theme-boot.js"></script>
-    <!-- Recovers a shell whose entry module cannot load (#2524). Classic for the
-         same reasons, and ahead of the entry, which it has to watch. -->
-    <script src="/shell-guard.js"></script>
+    <script src="./theme-boot.js"></script>
 
-    <!-- PWA / iOS -->
+    <!-- App metadata -->
     <meta name="theme-color" content="#09090b" />
     <meta name="apple-mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-status-bar-style" content="default" />
     <meta name="apple-mobile-web-app-title" content="TREK" />
-    <link rel="apple-touch-icon" href="/icons/apple-touch-icon-180x180.png" />
+    <link rel="apple-touch-icon" href="./icons/apple-touch-icon-180x180.png" />
 
     <!-- Favicon -->
-    <link rel="icon" type="image/svg+xml" href="/icons/icon.svg" />
+    <link rel="icon" type="image/svg+xml" href="./icons/icon.svg" />
 
     <!-- Fonts are bundled from @fontsource in src/main.tsx, see the note there. -->
   </head>
   <body>
     <div id="root"></div>
+    <nimi-shell app-id="io.github.nimiplatform.trek"></nimi-shell>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>

@@ -1,3 +1,6 @@
+> **Nimi App Adaptation (`io.github.nimiplatform.trek`)**
+> Adapted from upstream [`liketrek/TREK`](https://github.com/liketrek/TREK) at baseline commit `b97d3b49042e5c031209817565166ecee6ff2e6d` (AGPL-3.0) for Nimi (`managed-web` + `web`) with a local-first Dexie IndexedDB workspace and on-demand Nimi AI Travel Concierge (`concierge` / `text.generate`).
+
 <div align="center">
 
 <picture>

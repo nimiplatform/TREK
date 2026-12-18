@@ -1,9 +1,14 @@
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+
 /** @type {import('tailwindcss').Config} */
 export default {
   darkMode: 'class',
   content: [
-    "./index.html",
-    "./src/**/*.{js,jsx,ts,tsx}",
+    path.resolve(__dirname, 'index.html').replace(/\\/g, '/'),
+    path.resolve(__dirname, 'src/**/*.{js,jsx,ts,tsx}').replace(/\\/g, '/'),
   ],
   theme: {
     extend: {

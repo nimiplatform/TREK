@@ -5,6 +5,7 @@ import { useAuthStore } from '../../store/authStore'
 import { useInAppNotificationStore } from '../../store/inAppNotificationStore'
 import { useTranslation } from '../../i18n'
 import { Bell, Settings, Shield, LogOut } from 'lucide-react'
+import { NimiConciergeTrigger } from '../../nimi/NimiConciergeDrawer'
 
 // Mobile-only: a slim strip at the very top of the dashboard with the
 // notification + profile icons (right-aligned). Scrolls with the page.
@@ -24,6 +25,7 @@ export default function MobileTopBar() {
         className="md:hidden flex items-center justify-end gap-2 px-4"
         style={{ paddingTop: 'calc(10px + env(safe-area-inset-top, 0px))', paddingBottom: 10 }}
       >
+        {user && <NimiConciergeTrigger compact testId="nimi-trek-ai-btn-mobile" />}
         <button type="button"
           onClick={() => navigate('/notifications')}
           aria-label={t('notifications.title')}

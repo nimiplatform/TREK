@@ -48,10 +48,12 @@ import { startConnectivityProbe } from './sync/connectivity'
 import { startNativeApp } from './native/nativeApp'
 import { requestPersistentStorage } from './sync/persistentStorage'
 import { isIosDevice } from './utils/iosDevice'
+import { installLocalBackendAdapter } from './nimi/localBackend'
+import apiClient from './api/client'
 import ErrorBoundary, { RootErrorFallback } from './components/shared/ErrorBoundary'
 import { installGlobalErrorHandlers } from './utils/globalErrorHandlers'
-import { schedulePrecacheRepair } from './utils/serviceWorkerShell'
 
+installLocalBackendAdapter(apiClient)
 void maybeInstallTouchDragPolyfill()
 startConnectivityProbe()
 // Inside the iOS/Android app: splash, back button, status bar, offline start (iOS).
@@ -63,9 +65,6 @@ void requestPersistentStorage()
 if (isIosDevice()) void import('./sync/tilePrefetcher').then((m) => m.scheduleTileCacheTrim())
 // Event handlers and async code never reach a boundary; this is where they land.
 installGlobalErrorHandlers()
-// A page the precache keeps under a stylesheet's or a script's name would be
-// handed on to every later release (#2524).
-schedulePrecacheRepair()
 
 ReactDOM.createRoot(document.getElementById('root')!).render(
   <React.StrictMode>

@@ -30,15 +30,19 @@ export default function OfflineBanner(): React.ReactElement | null {
   useEffect(() => {
     let cancelled = false
     async function poll() {
-      const [n, failed, conflicts] = await Promise.all([
-        mutationQueue.pendingCount(),
-        mutationQueue.failedCount(),
-        mutationQueue.conflictCount(),
-      ])
-      if (!cancelled) {
-        setPendingCount(n)
-        setFailedCount(failed)
-        setConflictCount(conflicts)
+      try {
+        const [n, failed, conflicts] = await Promise.all([
+          mutationQueue.pendingCount(),
+          mutationQueue.failedCount(),
+          mutationQueue.conflictCount(),
+        ])
+        if (!cancelled) {
+          setPendingCount(n)
+          setFailedCount(failed)
+          setConflictCount(conflicts)
+        }
+      } catch {
+        // Offline DB may transiently close while switching user scope; next poll recovers cleanly.
       }
     }
     void poll()

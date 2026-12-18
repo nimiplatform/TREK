@@ -1,0 +1,52 @@
+schema_version: 2
+app_id: io.github.nimiplatform.trek
+profile: standalone
+manifest_role: submitted-input
+public_slug: trek
+routing_mode: spa
+carriers:
+  - managed-web
+  - web
+locales:
+  en:
+    display_name: TREK
+    summary: Local-first travel planner for day-by-day itineraries, interactive maps, packing checklists, budgets, and AI trip planning.
+  zh:
+    display_name: TREK
+    summary: 本地优先的旅行规划应用，支持逐日行程、交互式地图、打包清单、预算管理与 AI 旅行顾问规划。
+surface_tone: auto
+access_mode: guest-preview
+app_access:
+  - runtime.consume
+ai_slots:
+  - slot_id: concierge
+    capability_contract: text.generate
+    label: Travel Concierge
+    description: Streams day-by-day itineraries, packing recommendations, and local travel tips for your active TREK trip.
+    required: true
+storage_policy:
+  kind: nimi-mediated-default
+build:
+  output_dir: dist/renderer
+  build_command: pnpm run build
+  test_command: pnpm run test:app
+  targets:
+    desktop-universal:
+      payload_path: dist/renderer
+      runtime_entry: payload/index.html
+      build_command: pnpm run build
+    web:
+      payload_path: dist-web
+      runtime_entry: payload/index.html
+      build_command: pnpm run build:web
+metadata:
+  icon: assets/icon.png
+  author: TREK / Nimi Platform Adaptation
+  homepage_url: https://github.com/nimiplatform/TREK
+  support_url: https://github.com/nimiplatform/TREK/issues
+local_development:
+  electron:
+    renderer_origin: http://127.0.0.1:4432
+  web:
+    command: pnpm run dev:web
+    local_port: 4432

@@ -72,6 +72,10 @@ async function fetchWsToken(): Promise<string | null> {
     }
     if (!resp.ok) return null
     const { token } = await resp.json()
+    if (!token) {
+      shouldReconnect = false
+      return null
+    }
     return token as string
   } catch {
     return null

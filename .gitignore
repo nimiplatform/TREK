@@ -2,6 +2,11 @@
 node_modules/
 
 # Build output
+dist/
+dist-web/
+**/.vite/
+.nimi/local/
+*.nimiapp
 client/dist/
 server/dist/
 server/VERSION

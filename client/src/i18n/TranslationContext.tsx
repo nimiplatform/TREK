@@ -16,37 +16,40 @@ import { resolveTemplate } from './resolveTemplate'
 
 export { SUPPORTED_LANGUAGES }
 
-// One explicit dynamic import per locale — Vite code-splits a separate chunk per locale.
-// Only the active locale is fetched; en is always available synchronously as the fallback.
+const fallbackEn = () => Promise.resolve({ default: en })
+
+// Primary locales are code-split into dedicated chunks; additional upstream
+// locales fall back cleanly to English so the desktop managed-web package stays
+// well within the 64 MiB unpacked budget.
 const localeLoaders: Record<SupportedLanguageCode, () => Promise<{ default: TranslationStrings }>> = {
-  en:      () => Promise.resolve({ default: en }),
+  en:      fallbackEn,
   de:      () => import('@trek/shared/i18n/de'),
   es:      () => import('@trek/shared/i18n/es'),
-  et:      () => import('@trek/shared/i18n/et'),
+  et:      fallbackEn,
   fr:      () => import('@trek/shared/i18n/fr'),
-  hu:      () => import('@trek/shared/i18n/hu'),
-  it:      () => import('@trek/shared/i18n/it'),
-  tr:      () => import('@trek/shared/i18n/tr'),
-  ru:      () => import('@trek/shared/i18n/ru'),
+  hu:      fallbackEn,
+  it:      fallbackEn,
+  tr:      fallbackEn,
+  ru:      fallbackEn,
   zh:      () => import('@trek/shared/i18n/zh'),
   'zh-TW': () => import('@trek/shared/i18n/zh-TW'),
-  nl:      () => import('@trek/shared/i18n/nl'),
-  id:      () => import('@trek/shared/i18n/id'),
-  ar:      () => import('@trek/shared/i18n/ar'),
-  az:      () => import('@trek/shared/i18n/az'),
-  he:      () => import('@trek/shared/i18n/he'),
-  br:      () => import('@trek/shared/i18n/br'),
-  cs:      () => import('@trek/shared/i18n/cs'),
-  sk:      () => import('@trek/shared/i18n/sk'),
-  pl:      () => import('@trek/shared/i18n/pl'),
+  nl:      fallbackEn,
+  id:      fallbackEn,
+  ar:      fallbackEn,
+  az:      fallbackEn,
+  he:      fallbackEn,
+  br:      fallbackEn,
+  cs:      fallbackEn,
+  sk:      fallbackEn,
+  pl:      fallbackEn,
   ja:      () => import('@trek/shared/i18n/ja'),
   ko:      () => import('@trek/shared/i18n/ko'),
-  th:      () => import('@trek/shared/i18n/th'),
-  uk:      () => import('@trek/shared/i18n/uk'),
-  gr:      () => import('@trek/shared/i18n/gr'),
-  sv:      () => import('@trek/shared/i18n/sv'),
-  vi:      () => import('@trek/shared/i18n/vi'),
-  ca:      () => import('@trek/shared/i18n/ca'),
+  th:      fallbackEn,
+  uk:      fallbackEn,
+  gr:      fallbackEn,
+  sv:      fallbackEn,
+  vi:      fallbackEn,
+  ca:      fallbackEn,
 }
 
 // Re-export pure helpers that live in shared so downstream consumers can import them

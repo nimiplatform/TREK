@@ -2,6 +2,7 @@
   "name": "@trek/root",
   "private": true,
   "version": "5.3.0",
+  "license": "AGPL-3.0-only",
   "engines": {
     "node": "^22.22.2 || ^24.15.0 || >=26.0.0"
   },
@@ -18,9 +19,16 @@
     "version:preminor": "npm version preminor --preid=beta --workspaces --include-workspace-root --no-git-tag-version",
     "version:prepatch": "npm version prepatch --preid=alpha --workspaces --include-workspace-root --no-git-tag-version",
     "version:prerelease": "npm version prerelease --preid=pre --workspaces --include-workspace-root --no-git-tag-version",
-    "dev": "npm run build --workspace=shared && concurrently --names shared,server,client \"npm run build:watch --workspace=shared\" \"npm run dev --workspace=server\" \"npm run dev --workspace=client\"",
-    "build": "npm run build --workspace=shared && npm run build --workspace=server && npm run build --workspace=client",
-    "test": "npm run test --workspace=shared && npm run test --workspace=server && npm run test --workspace=client",
+    "dev": "nimi-app dev --shell electron",
+    "dev:renderer": "node node_modules/vite/bin/vite.js --config vite.config.mjs --host 127.0.0.1 --port 4432 --strictPort",
+    "dev:web": "node node_modules/vite/bin/vite.js --config vite.config.mjs --host 127.0.0.1 --port 4432 --strictPort",
+    "dev:upstream": "npm run build --workspace=shared && concurrently --names shared,server,client \"npm run build:watch --workspace=shared\" \"npm run dev --workspace=server\" \"npm run dev --workspace=client\"",
+    "build:shared": "pnpm --filter @trek/shared build",
+    "build": "pnpm --filter @trek/shared build && node node_modules/vite/bin/vite.js build --config vite.config.mjs",
+    "build:web": "pnpm --filter @trek/shared build && node scripts/build-web.mjs",
+    "build:upstream": "npm run build --workspace=shared && npm run build --workspace=server && npm run build --workspace=client",
+    "test:app": "pnpm --filter @trek/client exec vitest run tests/nimi",
+    "test": "pnpm run test:app",
     "test:cov": "npm run test:coverage --workspace=shared && npm run test:coverage --workspace=server && npm run test:coverage --workspace=client && npm run test:coverage --prefix plugin-sdk",
     "test:e2e": "npm run test:e2e --workspace=server",
     "test:ci-scripts": "node --test scripts/ci/*.test.mjs",
@@ -29,14 +37,26 @@
     "lint": "npm run lint --workspace=shared && npm run lint --workspace=server && npm run lint --workspace=client",
     "lint:fix": "npm run lint:fix --workspace=shared && npm run lint:fix --workspace=server",
     "format": "npm run format --workspace=shared && npm run format --workspace=server && npm run format --workspace=client",
-    "format:check": "npm run format:check --workspace=shared && npm run format:check --workspace=server && npm run format:check --workspace=client"
+    "format:check": "npm run format:check --workspace=shared && npm run format:check --workspace=server && npm run format:check --workspace=client",
+    "dev:shell": "nimi-app dev",
+    "sync": "nimi-app sync",
+    "pack": "nimi-app pack"
   },
   "comment:devDependencies": "jsdom is the client's test DOM. It is listed here too so npm keeps one copy at the root: vitest's built-in jsdom environment resolves it from there, and with jsdom only in the client npm nested it under client/ where vitest cannot see it. Keep the two ranges equal.",
+  "dependencies": {
+    "@nimiplatform/sdk": "^0.26.0",
+    "@nimiplatform/app-shell": "^0.26.0"
+  },
   "devDependencies": {
     "concurrently": "^10.1.0",
     "jsdom": "^29.1.1",
     "knip": "^6.51.1",
-    "unrun": "^0.3.1"
+    "unrun": "^0.3.1",
+    "vite": "8.4.1",
+    "vitest": "^5.1.2",
+    "@vitejs/plugin-react": "^6.3.1",
+    "@nimiplatform/app-tools": "^0.17.0",
+    "@nimiplatform/nimi-coding": "^0.7.1"
   },
   "comment:scarfSettings": "swagger-ui-dist ships @scarf/scarf install-time analytics; TREK sends no telemetry, so it stays off.",
   "scarfSettings": {
@@ -71,5 +91,6 @@
     "@img/sharp-linuxmusl-x64": "0.35.6",
     "@rollup/rollup-linux-arm64-musl": "4.62.0",
     "@rollup/rollup-linux-x64-musl": "4.62.0"
-  }
+  },
+  "packageManager": "pnpm@10.34.9"
 }
