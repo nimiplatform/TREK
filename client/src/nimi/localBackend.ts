@@ -495,6 +495,17 @@ export async function resetLocalBackendForTests(): Promise<WorkspaceState> {
   return seeded
 }
 
+/**
+ * Simulates reopening the browser tab: flushes pending IndexedDB/localStorage writes,
+ * clears the in-memory workspace cache, and rehydrates strictly from persisted storage.
+ */
+export async function reloadLocalWorkspaceFromPersistenceForTests(): Promise<WorkspaceState> {
+  await writeChain
+  stateCache = null
+  loadPromise = null
+  return ensureLocalWorkspace()
+}
+
 export function getLocalBackendSnapshot(): WorkspaceState | null {
   return stateCache ? (JSON.parse(JSON.stringify(stateCache)) as WorkspaceState) : null
 }
@@ -580,6 +591,7 @@ function parseJsonBody(raw: unknown): Record<string, unknown> {
 export interface LocalApiResult {
   status: number
   data: unknown
+  rawBody?: string
   headers?: Record<string, string>
 }
 
@@ -587,8 +599,202 @@ function ok(data: unknown, status = 200): LocalApiResult {
   return { status, data, headers: { 'content-type': 'application/json' } }
 }
 
+function rawText(body: string, contentType: string, filename?: string, status = 200): LocalApiResult {
+  const headers: Record<string, string> = { 'content-type': contentType }
+  if (filename) {
+    headers['content-disposition'] = `attachment; filename="${filename.replace(/["\\\r\n]/g, '_')}"`
+  }
+  return { status, data: body, rawBody: body, headers }
+}
+
 function notFound(message = 'Not found'): LocalApiResult {
   return { status: 404, data: { error: message }, headers: { 'content-type': 'application/json' } }
+}
+
+function escapeXml(value: string): string {
+  return value
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&apos;')
+}
+
+function escapeIcsText(value: string): string {
+  return value
+    .replace(/\\/g, '\\\\')
+    .replace(/\r?\n/g, '\\n')
+    .replace(/,/g, '\\,')
+    .replace(/;/g, '\\;')
+}
+
+function sanitizeExportFilename(title: string, ext: string): string {
+  const base = title.trim().replace(/[^a-zA-Z0-9._-]+/g, '-').replace(/^-+|-+$/g, '') || 'trip'
+  return `${base}.${ext}`
+}
+
+function formatIcsDateTime(isoDate: string, hhmm?: string | null): { value: string; isDateOnly: boolean } {
+  const cleanDate = isoDate.replace(/-/g, '')
+  if (hhmm && /^\d{1,2}:\d{2}/.test(hhmm.trim())) {
+    const [h, m] = hhmm.trim().split(':')
+    return { value: `${cleanDate}T${h.padStart(2, '0')}${m.padStart(2, '0')}00`, isDateOnly: false }
+  }
+  return { value: cleanDate, isDateOnly: true }
+}
+
+function buildTripIcsExport(state: WorkspaceState, trip: LocalTripRecord): string {
+  const days = state.days[trip.id] || []
+  const reservations = state.reservations[trip.id] || []
+  const stamp = new Date().toISOString().replace(/[-:]/g, '').replace(/\.\d{3}Z$/, 'Z')
+  const lines: string[] = [
+    'BEGIN:VCALENDAR',
+    'VERSION:2.0',
+    'PRODID:-//TREK//Local Travel Planner//EN',
+    'CALSCALE:GREGORIAN',
+    `X-WR-CALNAME:${escapeIcsText(trip.title)}`,
+  ]
+
+  for (const day of days) {
+    const dayDate = day.date || trip.start_date
+    if (!dayDate) continue
+    const assignments = [...(day.assignments || [])].sort((a, b) => a.order_index - b.order_index)
+    for (const assignment of assignments) {
+      const place = assignment.place
+      if (!place) continue
+      const start = formatIcsDateTime(dayDate, assignment.assignment_time || place.place_time)
+      const end = assignment.assignment_end_time || place.end_time
+        ? formatIcsDateTime(dayDate, assignment.assignment_end_time || place.end_time)
+        : start.isDateOnly
+          ? formatIcsDateTime(addDaysIso(dayDate, 1), null)
+          : start
+      lines.push('BEGIN:VEVENT')
+      lines.push(`UID:trek-trip-${trip.id}-assign-${assignment.id}@local.trek`)
+      lines.push(`DTSTAMP:${stamp}`)
+      lines.push(start.isDateOnly ? `DTSTART;VALUE=DATE:${start.value}` : `DTSTART:${start.value}`)
+      lines.push(end.isDateOnly ? `DTEND;VALUE=DATE:${end.value}` : `DTEND:${end.value}`)
+      lines.push(`SUMMARY:${escapeIcsText(place.name)}`)
+      if (place.address) lines.push(`LOCATION:${escapeIcsText(place.address)}`)
+      const desc = assignment.notes || place.description || day.title || ''
+      if (desc) lines.push(`DESCRIPTION:${escapeIcsText(desc)}`)
+      lines.push('END:VEVENT')
+    }
+  }
+
+  for (const res of reservations) {
+    const ext = res as Reservation & {
+      start_datetime?: string | null
+      end_datetime?: string | null
+      provider?: string | null
+    }
+    const startRaw = ext.start_datetime
+    const linkedDay = res.day_id ? days.find((d) => d.id === res.day_id) : undefined
+    let start: { value: string; isDateOnly: boolean } | null = null
+    let end: { value: string; isDateOnly: boolean } | null = null
+
+    if (typeof startRaw === 'string' && startRaw.trim()) {
+      const [datePart, timePart] = startRaw.split('T')
+      start = formatIcsDateTime(datePart, timePart?.slice(0, 5))
+      const endRaw = ext.end_datetime
+      end =
+        typeof endRaw === 'string' && endRaw.trim()
+          ? formatIcsDateTime(endRaw.split('T')[0], endRaw.split('T')[1]?.slice(0, 5))
+          : start
+    } else if (linkedDay?.date) {
+      start = formatIcsDateTime(linkedDay.date, res.reservation_time)
+      end = res.reservation_end_time
+        ? formatIcsDateTime(linkedDay.date, res.reservation_end_time)
+        : start.isDateOnly
+          ? formatIcsDateTime(addDaysIso(linkedDay.date, 1), null)
+          : start
+    }
+
+    if (!start || !end) continue
+    lines.push('BEGIN:VEVENT')
+    lines.push(`UID:trek-trip-${trip.id}-res-${res.id}@local.trek`)
+    lines.push(`DTSTAMP:${stamp}`)
+    lines.push(start.isDateOnly ? `DTSTART;VALUE=DATE:${start.value}` : `DTSTART:${start.value}`)
+    lines.push(end.isDateOnly ? `DTEND;VALUE=DATE:${end.value}` : `DTEND:${end.value}`)
+    lines.push(`SUMMARY:${escapeIcsText(res.title || 'Reservation')}`)
+    const details = [ext.provider, res.confirmation_number, res.notes].filter(Boolean).join(' · ')
+    if (details) lines.push(`DESCRIPTION:${escapeIcsText(details)}`)
+    lines.push('END:VEVENT')
+  }
+
+  lines.push('END:VCALENDAR')
+  return lines.join('\r\n') + '\r\n'
+}
+
+function buildTripGpxExport(
+  state: WorkspaceState,
+  trip: LocalTripRecord,
+  opts: { waypoints: boolean; dayRoutes: boolean },
+): string | null {
+  const places = state.places[trip.id] || []
+  const days = state.days[trip.id] || []
+  const wptParts: string[] = []
+  const rteParts: string[] = []
+
+  if (opts.waypoints) {
+    for (const p of places) {
+      if (typeof p.lat !== 'number' || typeof p.lng !== 'number') continue
+      const desc = p.description || p.address || ''
+      wptParts.push(
+        `  <wpt lat="${p.lat}" lon="${p.lng}"><name>${escapeXml(p.name)}</name>${desc ? `<desc>${escapeXml(desc)}</desc>` : ''}</wpt>`,
+      )
+    }
+  }
+
+  if (opts.dayRoutes) {
+    for (const day of days) {
+      const stops = [...(day.assignments || [])]
+        .sort((a, b) => a.order_index - b.order_index)
+        .filter((a) => !a.route_excluded && typeof a.place?.lat === 'number' && typeof a.place?.lng === 'number')
+      if (stops.length === 0) continue
+      const rteName = day.title ? `Day ${day.day_number}: ${day.title}` : `Day ${day.day_number}`
+      const pts = stops
+        .map((a) => `    <rtept lat="${a.place!.lat}" lon="${a.place!.lng}"><name>${escapeXml(a.place!.name)}</name></rtept>`)
+        .join('\n')
+      rteParts.push(`  <rte>\n    <name>${escapeXml(rteName)}</name>\n${pts}\n  </rte>`)
+    }
+  }
+
+  if (wptParts.length === 0 && rteParts.length === 0) return null
+
+  return [
+    '<?xml version="1.0" encoding="UTF-8"?>',
+    '<gpx version="1.1" creator="TREK" xmlns="http://www.topografix.com/GPX/1/1">',
+    `  <metadata><name>${escapeXml(trip.title)}</name></metadata>`,
+    ...wptParts,
+    ...rteParts,
+    '</gpx>',
+  ].join('\n') + '\n'
+}
+
+function buildTripKmlExport(state: WorkspaceState, trip: LocalTripRecord): string | null {
+  const places = (state.places[trip.id] || []).filter(
+    (p) => typeof p.lat === 'number' && typeof p.lng === 'number',
+  )
+  if (places.length === 0) return null
+  const placemarks = places.map((p) => {
+    const desc = [p.address, p.description].filter(Boolean).join(' — ')
+    return [
+      '    <Placemark>',
+      `      <name>${escapeXml(p.name)}</name>`,
+      ...(desc ? [`      <description>${escapeXml(desc)}</description>`] : []),
+      `      <Point><coordinates>${p.lng},${p.lat},0</coordinates></Point>`,
+      '    </Placemark>',
+    ].join('\n')
+  })
+
+  return [
+    '<?xml version="1.0" encoding="UTF-8"?>',
+    '<kml xmlns="http://www.opengis.net/kml/2.2">',
+    '  <Document>',
+    `    <name>${escapeXml(trip.title)}</name>`,
+    ...placemarks,
+    '  </Document>',
+    '</kml>',
+  ].join('\n') + '\n'
 }
 
 function normalizeApiPath(rawUrl: string): { path: string; searchParams: URLSearchParams } {
@@ -1005,6 +1211,29 @@ export async function handleLocalApiRequest(
         mutated = true
         return finish(ok({ success: true }))
       }
+    }
+
+    if (sub === 'export.ics' && method === 'GET') {
+      const ics = buildTripIcsExport(state, trip)
+      return rawText(ics, 'text/calendar; charset=utf-8', sanitizeExportFilename(trip.title, 'ics'))
+    }
+
+    if (sub === 'places/export.gpx' && method === 'GET') {
+      const waypoints = query.waypoints !== 'false' && query.waypoints !== '0'
+      const dayRoutes = query.dayRoutes !== 'false' && query.dayRoutes !== '0'
+      const gpx = buildTripGpxExport(state, trip, { waypoints, dayRoutes })
+      if (!gpx) return notFound('Nothing to export')
+      return rawText(gpx, 'application/gpx+xml; charset=utf-8', sanitizeExportFilename(trip.title, 'gpx'))
+    }
+
+    if (sub === 'places/export.kml' && method === 'GET') {
+      const kml = buildTripKmlExport(state, trip)
+      if (!kml) return notFound('Nothing to export')
+      return rawText(
+        kml,
+        'application/vnd.google-earth.kml+xml; charset=utf-8',
+        sanitizeExportFilename(trip.title, 'kml'),
+      )
     }
 
     if (sub === 'bundle') {
@@ -1722,20 +1951,118 @@ export async function handleLocalApiRequest(
     if (sub === 'budget/settlement' || sub === 'budget/summary/per-person') {
       return ok(computeBudgetSettlement(state, tripId, query.base))
     }
+    if (sub === 'budget/reorder/items' && method === 'PUT') {
+      const orderedIds = Array.isArray(body.orderedIds) ? (body.orderedIds as number[]) : []
+      const map = new Map(state.budgetItems[tripId].map((i) => [i.id, i]))
+      const next: BudgetItem[] = []
+      for (const id of orderedIds) {
+        const found = map.get(id)
+        if (found) {
+          next.push(found)
+          map.delete(id)
+        }
+      }
+      for (const rest of map.values()) next.push(rest)
+      next.forEach((item, idx) => {
+        item.sort_order = idx
+      })
+      state.budgetItems[tripId] = next
+      mutated = true
+      return finish(ok({ items: next }))
+    }
+    if (sub === 'budget/reorder/categories' && method === 'PUT') {
+      const orderedCategories = Array.isArray(body.orderedCategories) ? (body.orderedCategories as string[]) : []
+      const rank = new Map(orderedCategories.map((cat, idx) => [cat, idx]))
+      const next = [...state.budgetItems[tripId]].sort((a, b) => {
+        const ra = rank.get(a.category) ?? Number.MAX_SAFE_INTEGER
+        const rb = rank.get(b.category) ?? Number.MAX_SAFE_INTEGER
+        if (ra !== rb) return ra - rb
+        return (a.sort_order ?? 0) - (b.sort_order ?? 0)
+      })
+      next.forEach((item, idx) => {
+        item.sort_order = idx
+      })
+      state.budgetItems[tripId] = next
+      mutated = true
+      return finish(ok({ items: next }))
+    }
     const budgetMatch = /^budget\/(\d+)(?:\/(.*))?$/.exec(sub)
     if (budgetMatch) {
       const itemId = Number(budgetMatch[1])
+      const budgetTail = budgetMatch[2] || ''
       const item = state.budgetItems[tripId].find((i) => i.id === itemId)
       if (!item) return notFound('Budget item not found')
-      if (method === 'PUT') {
-        Object.assign(item, body)
-        mutated = true
-        return finish(ok({ item }))
+
+      if (!budgetTail) {
+        if (method === 'PUT') {
+          const { member_ids: _memberIds, fallback_fx: _fx, ...fields } = body
+          if (fields.total_price !== undefined) {
+            fields.total_price = Number(fields.total_price) || 0
+          }
+          Object.assign(item, fields)
+          if (
+            fields.total_price !== undefined &&
+            Array.isArray(item.members) &&
+            item.members.length === 1 &&
+            fields.members === undefined
+          ) {
+            item.members[0] = { ...item.members[0], amount: item.total_price }
+          }
+          if (
+            fields.total_price !== undefined &&
+            Array.isArray(item.payers) &&
+            item.payers.length === 1 &&
+            fields.payers === undefined
+          ) {
+            item.payers[0] = { ...item.payers[0], amount: item.total_price }
+          }
+          mutated = true
+          return finish(ok({ item }))
+        }
+        if (method === 'DELETE') {
+          state.budgetItems[tripId] = state.budgetItems[tripId].filter((i) => i.id !== itemId)
+          mutated = true
+          return finish(ok({ success: true }))
+        }
       }
-      if (method === 'DELETE') {
-        state.budgetItems[tripId] = state.budgetItems[tripId].filter((i) => i.id !== itemId)
+
+      if (budgetTail === 'members' && method === 'PUT') {
+        const userIds = Array.isArray(body.user_ids) ? (body.user_ids as number[]) : []
+        const prevPaid = new Map((item.members || []).map((m) => [m.user_id, m.paid]))
+        const perPerson = userIds.length > 0 ? item.total_price / userIds.length : item.total_price
+        item.members = userIds.map((uid) => ({
+          user_id: uid,
+          paid: prevPaid.get(uid) ?? 0,
+          username: uid === state.user.id ? state.user.username : `Traveler ${uid}`,
+          amount: perPerson,
+        }))
+        item.persons = item.members.length || 1
         mutated = true
-        return finish(ok({ success: true }))
+        return finish(ok({ members: item.members, item }))
+      }
+
+      const memberPaidMatch = /^members\/(\d+)\/paid$/.exec(budgetTail)
+      if (memberPaidMatch && method === 'PUT') {
+        const targetUserId = Number(memberPaidMatch[1])
+        const paidVal = body.paid ? 1 : 0
+        item.members = (item.members || []).map((m) =>
+          m.user_id === targetUserId ? { ...m, paid: paidVal } : m,
+        )
+        mutated = true
+        return finish(ok({ item, members: item.members }))
+      }
+
+      if (budgetTail === 'payers' && method === 'PUT') {
+        const rawPayers = Array.isArray(body.payers)
+          ? (body.payers as Array<{ user_id: number; amount: number }>)
+          : []
+        item.payers = rawPayers.map((p) => ({
+          user_id: Number(p.user_id),
+          amount: Number(p.amount) || 0,
+          username: Number(p.user_id) === state.user.id ? state.user.username : `Traveler ${p.user_id}`,
+        }))
+        mutated = true
+        return finish(ok({ item, payers: item.payers }))
       }
     }
 
@@ -1964,9 +2291,15 @@ export function installLocalBackendAdapter(client: AxiosInstance): void {
       if (isRelativeApi || isSameOriginApi) {
         const method = init?.method || (typeof input !== 'string' && !(input instanceof URL) ? input.method : 'GET') || 'GET'
         const result = await handleLocalApiRequest(method, urlStr, init?.body)
+        if (result.rawBody !== undefined) {
+          return new Response(result.rawBody, {
+            status: result.status,
+            headers: result.headers ?? { 'content-type': 'text/plain; charset=utf-8' },
+          })
+        }
         return new Response(JSON.stringify(result.data), {
           status: result.status,
-          headers: { 'content-type': 'application/json' },
+          headers: result.headers ?? { 'content-type': 'application/json' },
         })
       }
       return nativeFetch(input, init)

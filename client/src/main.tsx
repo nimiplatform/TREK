@@ -1,6 +1,6 @@
 import React from 'react'
 import ReactDOM from 'react-dom/client'
-import { BrowserRouter } from 'react-router'
+import { BrowserRouter, HashRouter } from 'react-router'
 import App from './App'
 // Self-hosted Poppins (bundled, same-origin) so the app font can't be blocked by
 // ad/tracker blockers the way the Google Fonts CDN can.
@@ -66,15 +66,21 @@ if (isIosDevice()) void import('./sync/tilePrefetcher').then((m) => m.scheduleTi
 // Event handlers and async code never reach a boundary; this is where they land.
 installGlobalErrorHandlers()
 
+const Router =
+  typeof window !== 'undefined' &&
+  (window.location.protocol === 'nimi-app:' || window.location.protocol === 'file:')
+    ? HashRouter
+    : BrowserRouter
+
 ReactDOM.createRoot(document.getElementById('root')!).render(
   <React.StrictMode>
-    <BrowserRouter>
+    <Router>
       {/* Outermost net: catches App itself and TranslationProvider, which every
           boundary further in sits below. Its fallback is untranslated on purpose
           — if the provider is the thing that broke, t() would echo raw keys. */}
       <ErrorBoundary boundaryId="root" level="root" fallback={s => <RootErrorFallback {...s} />}>
         <App />
       </ErrorBoundary>
-    </BrowserRouter>
+    </Router>
   </React.StrictMode>,
 )

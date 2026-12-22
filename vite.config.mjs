@@ -12,42 +12,88 @@ const clientRoot = path.resolve(__dirname, 'client');
 const pkg = JSON.parse(readFileSync(path.resolve(__dirname, 'package.json'), 'utf8'));
 const UI_VERSION = pkg.version;
 
+const PRUNED_BUNDLE_PATHS = [
+  'help-media',
+  'registerSW.js',
+  'sw-push.js',
+  'sw.js',
+  'service-worker.js',
+  'shell-guard.js',
+  '404.html',
+  '__nimi',
+];
+
 /**
- * Strips heavy self-hosted help walkthrough media (~98 MiB) and Service Worker
- * files from the built bundle so Desktop managed-web stays cleanly below the
- * 64 MiB / 10,000-entry ceiling and ships zero Service Workers.
+ * Strips heavy self-hosted help walkthrough media (~98 MiB), Service Worker
+ * files, 404.html, and reserved `__nimi` paths from the built bundle so both
+ * Desktop managed-web and Hosted Web stay compact and ship zero Service Workers.
  */
 function pruneBundleAssetsPlugin(outDirRef) {
+  const prune = (targetDir) => {
+    if (!targetDir || !existsSync(targetDir)) return;
+    for (const rel of PRUNED_BUNDLE_PATHS) {
+      const full = path.join(targetDir, rel);
+      if (existsSync(full)) {
+        rmSync(full, { recursive: true, force: true });
+      }
+    }
+  };
+
   return {
     name: 'trek-prune-bundle-assets',
     apply: 'build',
+    enforce: 'post',
+    writeBundle(options) {
+      prune(options?.dir || outDirRef.current);
+    },
     closeBundle() {
-      const targetDir = outDirRef.current;
-      if (!targetDir || !existsSync(targetDir)) return;
-      for (const rel of ['help-media', 'registerSW.js', 'sw-push.js', 'shell-guard.js']) {
-        const full = path.join(targetDir, rel);
-        if (existsSync(full)) {
-          rmSync(full, { recursive: true, force: true });
-        }
-      }
+      prune(outDirRef.current);
+    },
+  };
+}
+
+/**
+ * Ensures Hosted Web SPA `index.html` references public root assets via `/`
+ * rather than `./` so direct navigation/reloads on deep routes (`/trips/1`)
+ * never attempt to fetch `/trips/theme-boot.js` or `/trips/icons/...`.
+ */
+function webReleaseIndexPathsPlugin(enabled) {
+  return {
+    name: 'trek-web-release-index-paths',
+    apply: 'build',
+    transformIndexHtml(html) {
+      if (!enabled) return html;
+      return html
+        .replace(/src=(["'])\.\/theme-boot\.js\1/g, 'src=$1/theme-boot.js$1')
+        .replace(/href=(["'])\.\/icons\//g, 'href=$1/icons/');
     },
   };
 }
 
 export default defineConfig(({ mode }) => {
-  const isWebCarrier = process.env.NIMI_APP_CARRIER === 'web' || mode === 'web-release';
+  const isWebRelease = mode === 'web-release';
+  const isWebCarrier = mode === 'web' || isWebRelease || process.env.NIMI_APP_CARRIER === 'web';
   const outDir = path.resolve(__dirname, isWebCarrier ? 'dist-web' : 'dist/renderer');
   const outDirRef = { current: outDir };
+  const pluginEnv = {};
+  if (isWebCarrier) {
+    pluginEnv.NIMI_APP_CARRIER = 'web';
+  }
 
   return {
     root: clientRoot,
-    base: './',
+    base: isWebRelease ? '/' : './',
     define: {
       __TREK_UI_VERSION__: JSON.stringify(UI_VERSION),
     },
     plugins: [
-      nimiAppVitePlugin({ root: __dirname }),
+      nimiAppVitePlugin({
+        root: __dirname,
+        ...(isWebRelease ? { release: true } : {}),
+        ...(Object.keys(pluginEnv).length > 0 ? { env: pluginEnv } : {}),
+      }),
       react(),
+      webReleaseIndexPathsPlugin(isWebRelease),
       pruneBundleAssetsPlugin(outDirRef),
     ],
     resolve: {
@@ -57,6 +103,7 @@ export default defineConfig(({ mode }) => {
       outDir,
       emptyOutDir: true,
       target: 'es2022',
+      minify: true,
       sourcemap: false,
       modulePreload: { polyfill: true },
       rolldownOptions: {

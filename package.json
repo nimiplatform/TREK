@@ -26,6 +26,8 @@
     "build:shared": "pnpm --filter @trek/shared build",
     "build": "pnpm --filter @trek/shared build && node node_modules/vite/bin/vite.js build --config vite.config.mjs",
     "build:web": "pnpm --filter @trek/shared build && node scripts/build-web.mjs",
+    "build:web:release": "pnpm --filter @trek/shared build && node scripts/build-web-release.mjs",
+    "typecheck": "pnpm --filter @trek/shared build && pnpm --filter @trek/shared typecheck && pnpm --filter @trek/client typecheck",
     "build:upstream": "npm run build --workspace=shared && npm run build --workspace=server && npm run build --workspace=client",
     "test:app": "pnpm --filter @trek/client exec vitest run tests/nimi",
     "test": "pnpm run test:app",
@@ -44,8 +46,8 @@
   },
   "comment:devDependencies": "jsdom is the client's test DOM. It is listed here too so npm keeps one copy at the root: vitest's built-in jsdom environment resolves it from there, and with jsdom only in the client npm nested it under client/ where vitest cannot see it. Keep the two ranges equal.",
   "dependencies": {
-    "@nimiplatform/sdk": "^0.26.0",
-    "@nimiplatform/app-shell": "^0.26.0"
+    "@nimiplatform/sdk": "^0.27.0",
+    "@nimiplatform/app-shell": "^0.27.0"
   },
   "devDependencies": {
     "concurrently": "^10.1.0",
@@ -55,7 +57,7 @@
     "vite": "8.4.1",
     "vitest": "^5.1.2",
     "@vitejs/plugin-react": "^6.3.1",
-    "@nimiplatform/app-tools": "^0.17.0",
+    "@nimiplatform/app-tools": "^0.18.0",
     "@nimiplatform/nimi-coding": "^0.7.1"
   },
   "comment:scarfSettings": "swagger-ui-dist ships @scarf/scarf install-time analytics; TREK sends no telemetry, so it stays off.",

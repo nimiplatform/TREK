@@ -44,6 +44,12 @@ export interface ApplyPlanResult {
   budgetAdded: number
 }
 
+export interface PlanCompletenessReport {
+  isIncomplete: boolean
+  hasTruncatedJson: boolean
+  incompleteSections: string[]
+}
+
 const CITY_COORD_HINTS: Array<{ keywords: string[]; lat: number; lng: number }> = [
   { keywords: ['kyoto', 'gion', 'arashiyama', 'higashiyama', 'fushimi', 'kiyomizu', 'nishiki', 'kinkaku', 'uji'], lat: 35.0116, lng: 135.7681 },
   { keywords: ['osaka', 'dotonbori', 'namba', 'umeda', 'kuromon', 'shinsekai'], lat: 34.6937, lng: 135.5023 },
@@ -314,6 +320,69 @@ export function parseConciergeOutput(text: string): ParsedConciergePlan {
 
 export function hasApplicablePlanContent(plan: ParsedConciergePlan): boolean {
   return plan.days.some((d) => d.stops.length > 0 || Boolean(d.title)) || plan.packingItems.length > 0
+}
+
+export function hasTruncatedJsonFence(text: string): boolean {
+  const trimmed = text.trim()
+  if (!trimmed) return false
+  const fenceMatches = trimmed.match(/```/g)
+  if (fenceMatches && fenceMatches.length % 2 === 1) {
+    return true
+  }
+  const fencedJson = /```(?:json)?\s*([\s\S]*?)```/i.exec(trimmed)
+  if (fencedJson) {
+    return tryParseJsonCandidate(fencedJson[1].trim()) === null
+  }
+  return false
+}
+
+export function analyzePlanCompleteness(
+  output: string,
+  plan: ParsedConciergePlan,
+  mode: 'itinerary' | 'packing',
+  streamStatus: 'idle' | 'streaming' | 'completed' | 'interrupted' | 'failed',
+): PlanCompletenessReport {
+  const truncatedJson = hasTruncatedJsonFence(output)
+  const isInterruptedOrFailed = streamStatus === 'interrupted' || streamStatus === 'failed'
+  const incompleteSections: string[] = []
+
+  if (truncatedJson) {
+    incompleteSections.push('Structured JSON block (truncated or invalid)')
+  }
+
+  if (isInterruptedOrFailed || truncatedJson) {
+    if (mode === 'itinerary') {
+      if (plan.days.length === 0) {
+        incompleteSections.push('Day-by-day route & stops')
+      } else if (plan.days.some((d) => d.stops.length === 0)) {
+        incompleteSections.push('Stops on one or more planned days')
+      }
+      const hasBudgetEstimates = plan.days.some((d) =>
+        d.stops.some((s) => typeof s.estimatedCost === 'number' && s.estimatedCost > 0),
+      )
+      if (!hasBudgetEstimates) {
+        incompleteSections.push('Budget estimates')
+      }
+      if (plan.packingItems.length === 0) {
+        incompleteSections.push('Packing recommendations')
+      }
+    } else {
+      if (plan.packingItems.length === 0) {
+        incompleteSections.push('Packing checklist')
+      }
+      if (plan.tips.length === 0) {
+        incompleteSections.push('Local travel tips')
+      }
+    }
+  } else if (streamStatus === 'completed' && !hasApplicablePlanContent(plan)) {
+    incompleteSections.push(mode === 'itinerary' ? 'Day-by-day route & stops' : 'Packing checklist')
+  }
+
+  return {
+    isIncomplete: isInterruptedOrFailed || truncatedJson || (streamStatus === 'completed' && !hasApplicablePlanContent(plan)),
+    hasTruncatedJson: truncatedJson,
+    incompleteSections,
+  }
 }
 
 export interface ApplyConciergeOptions {

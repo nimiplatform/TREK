@@ -1,7 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { useMatch, useNavigate } from 'react-router'
-import { Sparkles, X, Check, Loader2, Square, Compass, Luggage } from 'lucide-react'
+import { Sparkles, X, Check, Loader2, Square, Compass, Luggage, AlertTriangle } from 'lucide-react'
 import { useTripStore } from '../store/tripStore'
 import { useConciergeStore } from './conciergeStore'
 import {
@@ -12,10 +12,10 @@ import {
   type ConciergeTripContext,
 } from './conciergeRuntime'
 import {
+  analyzePlanCompleteness,
   applyConciergePlanToTrip,
   hasApplicablePlanContent,
   parseConciergeOutput,
-  type ApplyPlanResult,
 } from './itineraryParser'
 
 const ITINERARY_PRESETS = [
@@ -28,6 +28,21 @@ const PACKING_PRESETS = [
   'Smart autumn packing checklist and local transit & temple etiquette tips for this trip',
   'Rain-ready lightweight carry-on packing list for 4 days of walking and street food',
 ]
+
+const SESSION_CLEARING_REASONS = new Set(['signed-out', 'revoked', 'session-changed'])
+
+function describeInterruption(reason?: string): string {
+  if (reason === 'user-cancelled') {
+    return 'AI planning was stopped before completion. Your existing routes and budgets were not modified and stay manually editable.'
+  }
+  if (reason === 'output-truncated') {
+    return 'AI planning reached the model output limit before completion. No placeholder template was inserted, and your existing routes and budgets stay manually editable.'
+  }
+  if (reason === 'content-filtered') {
+    return 'AI planning stopped early due to a content filter. No placeholder template was inserted, and your existing routes and budgets stay manually editable.'
+  }
+  return 'AI planning was interrupted before completion. No placeholder template was inserted, and your existing routes and budgets stay manually editable.'
+}
 
 /**
  * Clean, non-intrusive trigger placed in TREK's native Navbar / MobileTopBar.
@@ -67,6 +82,19 @@ export default function NimiConciergeDrawer(): React.ReactElement | null {
   const setOpen = useConciergeStore((s) => s.setOpen)
   const mode = useConciergeStore((s) => s.mode)
   const setMode = useConciergeStore((s) => s.setMode)
+  const prompt = useConciergeStore((s) => s.prompt)
+  const setPrompt = useConciergeStore((s) => s.setPrompt)
+  const output = useConciergeStore((s) => s.output)
+  const setOutput = useConciergeStore((s) => s.setOutput)
+  const streamStatus = useConciergeStore((s) => s.streamStatus)
+  const setStreamStatus = useConciergeStore((s) => s.setStreamStatus)
+  const interruptionReason = useConciergeStore((s) => s.interruptionReason)
+  const setInterruptionReason = useConciergeStore((s) => s.setInterruptionReason)
+  const errorMessage = useConciergeStore((s) => s.errorMessage)
+  const setErrorMessage = useConciergeStore((s) => s.setErrorMessage)
+  const appliedSummary = useConciergeStore((s) => s.appliedSummary)
+  const setAppliedSummary = useConciergeStore((s) => s.setAppliedSummary)
+  const revoked = useConciergeStore((s) => s.revoked)
 
   const navigate = useNavigate()
   const tripMatch = useMatch('/trips/:id/*')
@@ -80,14 +108,9 @@ export default function NimiConciergeDrawer(): React.ReactElement | null {
 
   const activeTrip = routeTripId && storeTrip?.id === routeTripId ? storeTrip : null
 
-  const [prompt, setPrompt] = useState('')
-  const [output, setOutput] = useState('')
-  const [isStreaming, setIsStreaming] = useState(false)
-  const [errorMessage, setErrorMessage] = useState<string | null>(null)
   const [isApplying, setIsApplying] = useState(false)
-  const [appliedSummary, setAppliedSummary] = useState<ApplyPlanResult | null>(null)
-
   const abortRef = useRef<AbortController | null>(null)
+  const isStreaming = streamStatus === 'streaming'
 
   // Attach passive lifecycle listeners once on mount — ZERO requireNimiRuntime calls at boot
   useEffect(() => {
@@ -109,7 +132,15 @@ export default function NimiConciergeDrawer(): React.ReactElement | null {
   }, [open, setOpen])
 
   const parsedPlan = useMemo(() => parseConciergeOutput(output), [output])
-  const canApply = !isStreaming && hasApplicablePlanContent(parsedPlan)
+  const completeness = useMemo(
+    () => analyzePlanCompleteness(output, parsedPlan, mode, streamStatus),
+    [output, parsedPlan, mode, streamStatus],
+  )
+  // Only allow applying genuinely completed, parseable plans — NEVER apply interrupted/failed partial output
+  const canApply =
+    streamStatus === 'completed' &&
+    !completeness.hasTruncatedJson &&
+    hasApplicablePlanContent(parsedPlan)
   const stopCount = useMemo(
     () => parsedPlan.days.reduce((sum, d) => sum + d.stops.length, 0),
     [parsedPlan],
@@ -133,11 +164,13 @@ export default function NimiConciergeDrawer(): React.ReactElement | null {
     const trimmed = prompt.trim()
     if (!trimmed || isStreaming) return
 
-    abortRef.current?.abort()
+    abortRef.current?.abort('superseded')
     const controller = new AbortController()
     abortRef.current = controller
+    const startEpoch = useConciergeStore.getState().sessionEpoch
 
-    setIsStreaming(true)
+    setStreamStatus('streaming')
+    setInterruptionReason(null)
     setErrorMessage(null)
     setAppliedSummary(null)
     setOutput('')
@@ -149,6 +182,7 @@ export default function NimiConciergeDrawer(): React.ReactElement | null {
       signal: controller.signal,
       callbacks: {
         onDelta: (_chunk, fullText) => {
+          if (useConciergeStore.getState().sessionEpoch !== startEpoch) return
           setOutput(fullText)
         },
       },
@@ -157,25 +191,48 @@ export default function NimiConciergeDrawer(): React.ReactElement | null {
     if (abortRef.current === controller) {
       abortRef.current = null
     }
-    setIsStreaming(false)
+
+    // If session was cleared/switched mid-stream (signed-out, revoked, or cross-account switch),
+    // never write stale partial output back into the new session state.
+    if (
+      useConciergeStore.getState().sessionEpoch !== startEpoch ||
+      (outcome.status === 'cancelled' && outcome.reason && SESSION_CLEARING_REASONS.has(outcome.reason))
+    ) {
+      return
+    }
 
     if (outcome.status === 'connection-required') {
       // Nimi Center slides out with contextual guidance; keep UI quiet with no redundant error toast.
+      setStreamStatus('idle')
+      return
+    }
+    if (outcome.status === 'cancelled') {
+      setOutput(outcome.text)
+      setStreamStatus('interrupted')
+      setInterruptionReason(describeInterruption(outcome.reason))
       return
     }
     if (outcome.status === 'error') {
+      setOutput(outcome.text)
+      setStreamStatus('failed')
       setErrorMessage(outcome.message)
       return
     }
     if (outcome.status === 'completed') {
+      if (!outcome.text.trim()) {
+        setOutput('')
+        setStreamStatus('failed')
+        setErrorMessage('AI returned an empty response. Your routes and budgets were not modified.')
+        return
+      }
       setOutput(outcome.text)
+      setStreamStatus('completed')
     }
   }
 
   const handleCancel = () => {
-    abortRef.current?.abort()
+    abortRef.current?.abort('user-cancelled')
     abortRef.current = null
-    setIsStreaming(false)
   }
 
   const handleApply = async () => {
@@ -208,6 +265,11 @@ export default function NimiConciergeDrawer(): React.ReactElement | null {
   if (!open) return null
 
   const presets = mode === 'itinerary' ? ITINERARY_PRESETS : PACKING_PRESETS
+  const showIncompleteBanner =
+    !isStreaming &&
+    (streamStatus === 'interrupted' ||
+      streamStatus === 'failed' ||
+      (streamStatus === 'completed' && completeness.isIncomplete))
 
   const drawer = (
     <div
@@ -273,6 +335,16 @@ export default function NimiConciergeDrawer(): React.ReactElement | null {
 
         {/* Body */}
         <div className="flex-1 overflow-y-auto px-4 py-3 space-y-3">
+          {revoked && (
+            <div
+              data-testid="nimi-trek-revoked-notice"
+              role="status"
+              className="rounded-xl border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-800 dark:text-amber-200"
+            >
+              Your Nimi connection was revoked. Local trips remain intact and manually editable; reconnect when you want to run AI Concierge.
+            </div>
+          )}
+
           <div className="space-y-1.5">
             <label htmlFor="nimi-trek-prompt-input" className="block text-xs font-medium text-content-secondary">
               {mode === 'itinerary'
@@ -350,12 +422,49 @@ export default function NimiConciergeDrawer(): React.ReactElement | null {
             </div>
           )}
 
+          {showIncompleteBanner && (
+            <div
+              data-testid="nimi-trek-incomplete-banner"
+              role="status"
+              className="space-y-1.5 rounded-xl border border-amber-500/35 bg-amber-500/10 px-3 py-2.5 text-xs text-amber-900 dark:text-amber-200"
+            >
+              <div className="flex items-center gap-1.5 font-semibold">
+                <AlertTriangle className="w-3.5 h-3.5 flex-shrink-0" aria-hidden="true" />
+                <span>
+                  {streamStatus === 'interrupted'
+                    ? 'Plan incomplete — generation interrupted'
+                    : streamStatus === 'failed'
+                      ? 'Plan incomplete — generation failed'
+                      : 'Plan incomplete — could not parse full itinerary'}
+                </span>
+              </div>
+              <p className="text-[11px] opacity-90">
+                {interruptionReason ||
+                  'No placeholder template was inserted. Your existing routes and budgets remain manually editable.'}
+              </p>
+              {completeness.incompleteSections.length > 0 && (
+                <ul
+                  data-testid="nimi-trek-incomplete-sections"
+                  className="list-disc ps-4 text-[11px] space-y-0.5"
+                >
+                  {completeness.incompleteSections.map((section) => (
+                    <li key={section}>Incomplete: {section}</li>
+                  ))}
+                </ul>
+              )}
+            </div>
+          )}
+
           {/* Output Area */}
           {(output || isStreaming) && (
             <div className="space-y-2">
               <div className="flex items-center justify-between text-xs text-content-muted">
-                <span>Generated Plan</span>
-                {hasApplicablePlanContent(parsedPlan) && (
+                <span>
+                  {streamStatus === 'interrupted' || streamStatus === 'failed' || completeness.isIncomplete
+                    ? 'Partial Output (Incomplete)'
+                    : 'Generated Plan'}
+                </span>
+                {!completeness.isIncomplete && hasApplicablePlanContent(parsedPlan) && (
                   <span>
                     {parsedPlan.days.length > 0 ? `${parsedPlan.days.length}d · ${stopCount} stops` : ''}
                     {parsedPlan.days.length > 0 && parsedPlan.packingItems.length > 0 ? ' · ' : ''}

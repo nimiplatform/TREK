@@ -1,15 +1,19 @@
 import {
   getNimiShell,
   isNimiConnectionRequiredResult,
+  isNimiSlotReady,
   requireNimiRuntime,
   type NimiAppScope,
+  type NimiAppSessionSnapshot,
+  type NimiScopeChangeReason,
   type NimiShellElement,
 } from '@nimiplatform/app-shell'
 import type { NimiLocalAppTextMessage, NimiLocalAppTextTurnEvent } from '@nimiplatform/sdk/app'
+import { useConciergeStore, type ConciergeMode } from './conciergeStore'
 
 export const CONCIERGE_SLOT_ID = 'concierge' as const
 
-export type ConciergeMode = 'itinerary' | 'packing'
+export type { ConciergeMode }
 
 export interface ConciergeTripContext {
   tripId?: number
@@ -29,15 +33,86 @@ export interface ConciergeStreamCallbacks {
 export type ConciergeRunOutcome =
   | { status: 'completed'; text: string }
   | { status: 'connection-required' }
-  | { status: 'cancelled'; text: string }
+  | { status: 'cancelled'; text: string; reason?: string }
   | { status: 'error'; message: string; text: string }
 
-const activeControllers = new Set<AbortController>()
+interface TrackedController {
+  controller: AbortController
+  abortReason: string | null
+}
+
+const activeControllers = new Set<TrackedController>()
 let scopeListenerAttached = false
 let currentScope: NimiAppScope | null = null
+let hadSignedInIdentity = false
+
+/**
+ * Canonical revocation / pause reason codes defined by `@nimiplatform/app-shell@0.27.0`.
+ */
+export const NIMI_REVOCATION_REASON_CODES = new Set<string>([
+  'RUNTIME_CLIENT_SOURCE_PAUSED',
+  'RUNTIME_CLIENT_NOT_ADMITTED',
+  'SOURCE_NOT_ALLOWED',
+  'RUNTIME_CLIENT_CONTEXT_INVALID',
+  'PRIMARY_RUNTIME_BINDING_CHANGED',
+  'RUNTIME_CLIENT_SOURCE_CHANGED',
+])
+
+export function isNimiRevocationReasonCode(reasonCode: unknown): boolean {
+  return typeof reasonCode === 'string' && NIMI_REVOCATION_REASON_CODES.has(reasonCode)
+}
+
+function normalizeViewKey(value: unknown): string | null {
+  return typeof value === 'string' && value.trim().length > 0 ? value.trim() : null
+}
+
+/**
+ * Unified stable view key resolver aligned with `@nimiplatform/app-shell@0.27.0`:
+ *   `detail.viewKey ?? snapshot?.webView?.viewKey ?? scope?.viewKey ?? null`
+ * Never mixes `identity.viewKey` (`identity-*`) with `webView.viewKey` (`web-*-*`)
+ * or `scope.viewKey` (`connection-*`), keeping Hosted Web (`web-*-*`) stable across
+ * connection churn (`connection-1 -> connection-2`) and Desktop (`webView === null`)
+ * consistent across `nimi:scope-change` and same-tick `nimi:state-change`.
+ */
+export function resolveStableNimiViewKey(
+  shell: NimiShellElement | null,
+  detail?: { viewKey?: string | null; scope?: NimiAppScope | null; snapshot?: NimiAppSessionSnapshot | null },
+): string | null {
+  const snapshot = detail?.snapshot ?? shell?.snapshot ?? null
+  const scope =
+    detail?.scope !== undefined
+      ? detail.scope
+      : snapshot?.runtime?.status === 'connected'
+        ? snapshot.runtime.scope
+        : (snapshot?.webView?.scope ?? shell?.scope ?? null)
+  return (
+    normalizeViewKey(detail?.viewKey) ??
+    normalizeViewKey(snapshot?.webView?.viewKey) ??
+    normalizeViewKey(scope?.viewKey) ??
+    null
+  )
+}
 
 export function getActiveNimiScope(): NimiAppScope | null {
   return currentScope ?? getNimiShell()?.scope ?? null
+}
+
+export function getActiveNimiViewKey(root?: ParentNode): string | null {
+  return useConciergeStore.getState().activeViewKey ?? resolveStableNimiViewKey(getNimiShell(root))
+}
+
+export function isNimiSessionRevoked(): boolean {
+  return useConciergeStore.getState().revoked
+}
+
+/**
+ * Passive readiness probe using `@nimiplatform/app-shell` `isNimiSlotReady`.
+ * Never invokes `requireNimiRuntime()` or auto-opens Nimi Center.
+ */
+export function isConciergeSlotReady(root?: ParentNode): boolean {
+  const shell = getNimiShell(root)
+  if (!shell || typeof shell.getSlotState !== 'function') return false
+  return isNimiSlotReady(shell.getSlotState(CONCIERGE_SLOT_ID))
 }
 
 /**
@@ -45,11 +120,103 @@ export function getActiveNimiScope(): NimiAppScope | null {
  * TREK trips, itineraries, packing lists, budgets, or Dexie storage.
  */
 export function cancelActiveConciergeStreams(reason = 'Nimi scope disconnected'): void {
-  for (const ctrl of Array.from(activeControllers)) {
+  for (const entry of Array.from(activeControllers)) {
+    entry.abortReason = reason
     try {
-      ctrl.abort(new DOMException(reason, 'AbortError'))
+      entry.controller.abort(new DOMException(reason, 'AbortError'))
     } catch {
-      ctrl.abort()
+      entry.controller.abort()
+    }
+  }
+}
+
+function handleCrossAccountTransition(nextViewKey: string | null): void {
+  if (!nextViewKey) return
+  const store = useConciergeStore.getState()
+  const prevAccountKey = store.lastAccountViewKey
+  if (prevAccountKey && prevAccountKey !== nextViewKey) {
+    cancelActiveConciergeStreams('session-changed')
+    store.clearSessionState()
+  }
+  store.setSessionViewKey(nextViewKey, { updateLastAccount: true })
+}
+
+function handleExplicitSignOut(): void {
+  currentScope = null
+  hadSignedInIdentity = false
+  cancelActiveConciergeStreams('signed-out')
+  const store = useConciergeStore.getState()
+  // Explicit signed-out clears revocation latch, active/last viewKeys, and private AI drafts.
+  store.clearSessionState({ preserveRevoked: false, preserveViewKey: false })
+}
+
+function handleRevocation(reasonCode?: string | null): void {
+  currentScope = null
+  cancelActiveConciergeStreams('revoked')
+  const store = useConciergeStore.getState()
+  store.setRevoked(true, reasonCode ?? null)
+  store.clearSessionState({ preserveRevoked: true, preserveViewKey: false })
+}
+
+function syncFromSnapshot(shell: NimiShellElement | null, snapshot: NimiAppSessionSnapshot | null): void {
+  if (!snapshot) return
+
+  // 1. Check pendingRevocation and all 6 @nimiplatform/app-shell@0.27.0 revocation reason codes FIRST.
+  const issueReasonCode = snapshot.issue?.reasonCode ?? null
+  if (snapshot.pendingRevocation || isNimiRevocationReasonCode(issueReasonCode)) {
+    handleRevocation(issueReasonCode)
+    return
+  }
+
+  // 2. Explicit signed-out (including nimi:state-change-only after manual-disconnect or revoked)
+  //    clears the revocation latch and all private session state.
+  const isExplicitSignedOut =
+    snapshot.runtime?.status === 'disconnected' && snapshot.runtime.reason === 'signed-out'
+  if (isExplicitSignedOut) {
+    handleExplicitSignOut()
+    return
+  }
+
+  // 3. Non-explicit signed-out: clear private state when a signed-in session existed,
+  //    preserving an active revocation latch (e.g. same-tick nimi:state-change after unexpectedSignOut)
+  //    while never wiping an unsent guest prompt when a guest cancels sign-in.
+  if (snapshot.identity?.status === 'signed-out') {
+    const store = useConciergeStore.getState()
+    const shouldClear = Boolean(
+      hadSignedInIdentity || currentScope || store.activeViewKey || store.lastAccountViewKey || store.revoked,
+    )
+    currentScope = null
+    hadSignedInIdentity = false
+    cancelActiveConciergeStreams('signed-out')
+    if (shouldClear) {
+      store.clearSessionState({ preserveRevoked: store.revoked, preserveViewKey: false })
+    }
+    return
+  }
+
+  if (snapshot.identity?.status === 'signed-in') {
+    hadSignedInIdentity = true
+  }
+
+  const nextViewKey = resolveStableNimiViewKey(shell, { snapshot })
+  if (nextViewKey) {
+    handleCrossAccountTransition(nextViewKey)
+  }
+
+  if (snapshot.runtime?.status === 'connected') {
+    currentScope = snapshot.runtime.scope
+    hadSignedInIdentity = true
+    useConciergeStore.getState().setRevoked(false, null)
+  } else if (snapshot.runtime?.status === 'disconnected' || snapshot.runtime?.status === 'unavailable') {
+    currentScope = null
+    const disconnectReason =
+      snapshot.runtime.status === 'disconnected' ? snapshot.runtime.reason || 'disconnected' : 'unavailable'
+    cancelActiveConciergeStreams(disconnectReason)
+    if (!snapshot.webView?.viewKey) {
+      const store = useConciergeStore.getState()
+      if (store.activeViewKey || store.lastAccountViewKey || store.output) {
+        store.clearSessionState({ preserveRevoked: true, preserveViewKey: false })
+      }
     }
   }
 }
@@ -58,18 +225,87 @@ export function cancelActiveConciergeStreams(reason = 'Nimi scope disconnected')
  * Passively binds lifecycle listeners on the single `<nimi-shell>` sibling.
  * - NEVER calls `requireNimiRuntime({ silent: false })` on startup.
  * - NEVER wipes local user trips/itineraries on `nimi:scope-change({ scope: null })`.
- * - ONLY aborts in-flight AI streams when scope drops or aborts.
+ * - Preserves retained prompt/draft work across same-account transient disconnects (`retained: true`).
+ * - Cleans up account-scoped AI concierge state on `signed-out`, `revoked`, `retained: false`,
+ *   and cross-account `viewKey` changes, and clears revocation on explicit `signed-out`.
  */
 export function attachNimiLifecycleListeners(root?: ParentNode): () => void {
   if (typeof document === 'undefined') return () => undefined
-  const target: EventTarget = getNimiShell(root) ?? document
+  const shell = getNimiShell(root)
+  const target: EventTarget = shell ?? document
+
+  if (shell?.snapshot) {
+    syncFromSnapshot(shell, shell.snapshot)
+  } else if (shell?.scope) {
+    currentScope = shell.scope
+    const initialKey = resolveStableNimiViewKey(shell, { scope: shell.scope })
+    if (initialKey) {
+      useConciergeStore.getState().setSessionViewKey(initialKey, { updateLastAccount: true })
+    }
+  }
+
+  const onReady = (event: Event) => {
+    const detail = (event as CustomEvent<{ shell?: NimiShellElement; snapshot?: NimiAppSessionSnapshot }>).detail
+    const activeShell = detail?.shell ?? getNimiShell(root)
+    if (detail?.snapshot) {
+      syncFromSnapshot(activeShell, detail.snapshot)
+    }
+  }
 
   const onScopeChange = (event: Event) => {
-    const detail = (event as CustomEvent<{ scope?: NimiAppScope | null; reason?: string; retained?: boolean }>).detail
+    const detail = (
+      event as CustomEvent<{
+        scope?: NimiAppScope | null
+        viewKey?: string | null
+        reason?: NimiScopeChangeReason | string
+        retained?: boolean
+      }>
+    ).detail
+    const activeShell = getNimiShell(root)
     const nextScope = detail?.scope ?? null
-    currentScope = nextScope
+    const reason = detail?.reason
+    const retained = detail?.retained
+
+    if (reason === 'signed-out') {
+      handleExplicitSignOut()
+      return
+    }
+
+    if (reason === 'revoked') {
+      handleRevocation(activeShell?.snapshot?.issue?.reasonCode ?? null)
+      return
+    }
+
     if (!nextScope) {
-      cancelActiveConciergeStreams(detail?.reason || 'transient-disconnect')
+      currentScope = null
+      cancelActiveConciergeStreams(reason || 'transient-disconnect')
+      if (retained === false) {
+        useConciergeStore.getState().clearSessionState({ preserveRevoked: true, preserveViewKey: false })
+      } else {
+        const retainedKey = resolveStableNimiViewKey(activeShell, detail)
+        if (retainedKey) {
+          useConciergeStore.getState().setSessionViewKey(retainedKey, { updateLastAccount: true })
+        }
+      }
+      return
+    }
+
+    const nextViewKey = resolveStableNimiViewKey(activeShell, detail)
+    handleCrossAccountTransition(nextViewKey)
+    currentScope = nextScope
+    hadSignedInIdentity = true
+    if (
+      !activeShell?.snapshot?.pendingRevocation &&
+      !isNimiRevocationReasonCode(activeShell?.snapshot?.issue?.reasonCode)
+    ) {
+      useConciergeStore.getState().setRevoked(false, null)
+    }
+  }
+
+  const onStateChange = (event: Event) => {
+    const detail = (event as CustomEvent<{ snapshot?: NimiAppSessionSnapshot }>).detail
+    if (detail?.snapshot) {
+      syncFromSnapshot(getNimiShell(root), detail.snapshot)
     }
   }
 
@@ -77,20 +313,27 @@ export function attachNimiLifecycleListeners(root?: ParentNode): () => void {
     const detail = (event as CustomEvent<{ retained?: boolean; manual?: boolean }>).detail
     currentScope = null
     cancelActiveConciergeStreams(detail?.manual ? 'manual-disconnect' : 'disconnected')
+    if (detail?.retained === false) {
+      useConciergeStore.getState().clearSessionState({ preserveRevoked: true, preserveViewKey: false })
+    }
   }
 
-  const onRevoked = () => {
-    currentScope = null
-    cancelActiveConciergeStreams('revoked')
+  const onRevoked = (event: Event) => {
+    const detail = (event as CustomEvent<{ reasonCode?: string }>).detail
+    handleRevocation(detail?.reasonCode ?? null)
   }
 
+  target.addEventListener('nimi:ready', onReady)
   target.addEventListener('nimi:scope-change', onScopeChange)
+  target.addEventListener('nimi:state-change', onStateChange)
   target.addEventListener('nimi:disconnected', onDisconnected)
   target.addEventListener('nimi:revoked', onRevoked)
   scopeListenerAttached = true
 
   return () => {
+    target.removeEventListener('nimi:ready', onReady)
     target.removeEventListener('nimi:scope-change', onScopeChange)
+    target.removeEventListener('nimi:state-change', onStateChange)
     target.removeEventListener('nimi:disconnected', onDisconnected)
     target.removeEventListener('nimi:revoked', onRevoked)
     scopeListenerAttached = false
@@ -99,6 +342,14 @@ export function attachNimiLifecycleListeners(root?: ParentNode): () => void {
 
 export function isNimiLifecycleAttached(): boolean {
   return scopeListenerAttached
+}
+
+export function resetConciergeRuntimeForTests(): void {
+  cancelActiveConciergeStreams('test-reset')
+  activeControllers.clear()
+  currentScope = null
+  hadSignedInIdentity = false
+  scopeListenerAttached = false
 }
 
 export function buildConciergeMessages(
@@ -179,6 +430,14 @@ export function buildConciergeMessages(
   ]
 }
 
+function readAbortReason(tracked: TrackedController, externalSignal?: AbortSignal): string {
+  if (tracked.abortReason) return tracked.abortReason
+  const raw = tracked.controller.signal.reason ?? externalSignal?.reason
+  if (typeof raw === 'string' && raw.trim()) return raw.trim()
+  if (raw instanceof Error && raw.message) return raw.message
+  return 'user-cancelled'
+}
+
 export async function runConciergeStream(params: {
   prompt: string
   mode: ConciergeMode
@@ -189,15 +448,22 @@ export async function runConciergeStream(params: {
 }): Promise<ConciergeRunOutcome> {
   const { prompt, mode, tripContext, callbacks, root } = params
   const localController = new AbortController()
-  activeControllers.add(localController)
+  const tracked: TrackedController = { controller: localController, abortReason: null }
+  activeControllers.add(tracked)
 
   const onExternalAbort = () => {
+    if (!tracked.abortReason) {
+      tracked.abortReason =
+        typeof params.signal?.reason === 'string' && params.signal.reason.trim()
+          ? params.signal.reason.trim()
+          : 'user-cancelled'
+    }
     localController.abort(params.signal?.reason)
   }
   if (params.signal) {
     if (params.signal.aborted) {
-      activeControllers.delete(localController)
-      return { status: 'cancelled', text: '' }
+      activeControllers.delete(tracked)
+      return { status: 'cancelled', text: '', reason: readAbortReason(tracked, params.signal) }
     }
     params.signal.addEventListener('abort', onExternalAbort, { once: true })
   }
@@ -218,7 +484,11 @@ export async function runConciergeStream(params: {
     }
 
     const { scope } = runtimeResult
+    const nextViewKey = resolveStableNimiViewKey(getNimiShell(root), { scope })
+    handleCrossAccountTransition(nextViewKey)
     currentScope = scope
+    hadSignedInIdentity = true
+    useConciergeStore.getState().setRevoked(false, null)
 
     const messages = buildConciergeMessages(prompt, mode, tripContext)
     const stream = await scope.client.ai.text.streamTurn({
@@ -232,13 +502,14 @@ export async function runConciergeStream(params: {
 
     const onLocalAbort = () => cancelStream()
     const onScopeAbort = () => {
+      if (!tracked.abortReason) tracked.abortReason = 'scope-aborted'
       localController.abort(scope.signal.reason)
       cancelStream()
     }
 
     if (localController.signal.aborted || scope.signal.aborted) {
       cancelStream()
-      return { status: 'cancelled', text: fullText }
+      return { status: 'cancelled', text: fullText, reason: readAbortReason(tracked, params.signal) }
     }
 
     localController.signal.addEventListener('abort', onLocalAbort, { once: true })
@@ -248,7 +519,7 @@ export async function runConciergeStream(params: {
       for await (const event of stream as AsyncIterable<NimiLocalAppTextTurnEvent>) {
         if (localController.signal.aborted || scope.signal.aborted) {
           cancelStream()
-          return { status: 'cancelled', text: fullText }
+          return { status: 'cancelled', text: fullText, reason: readAbortReason(tracked, params.signal) }
         }
         if (event.type === 'delta' && typeof event.text === 'string') {
           fullText += event.text
@@ -258,32 +529,40 @@ export async function runConciergeStream(params: {
           return { status: 'error', message: reason, text: fullText }
         } else if (event.type === 'completed') {
           if (localController.signal.aborted || scope.signal.aborted) {
-            return { status: 'cancelled', text: fullText }
+            return { status: 'cancelled', text: fullText, reason: readAbortReason(tracked, params.signal) }
+          }
+          if (event.finishReason === 'length') {
+            return { status: 'cancelled', text: fullText, reason: 'output-truncated' }
+          }
+          if (event.finishReason === 'content-filter') {
+            return { status: 'cancelled', text: fullText, reason: 'content-filtered' }
           }
           return { status: 'completed', text: fullText }
         }
       }
       if (localController.signal.aborted || scope.signal.aborted) {
-        return { status: 'cancelled', text: fullText }
+        return { status: 'cancelled', text: fullText, reason: readAbortReason(tracked, params.signal) }
       }
-      return { status: 'completed', text: fullText }
+      // Stream terminated without a `completed` event (premature EOF / mid-stream drop):
+      // never report a partial/interrupted stream as a completed itinerary.
+      return { status: 'cancelled', text: fullText, reason: 'stream-interrupted' }
     } finally {
       localController.signal.removeEventListener('abort', onLocalAbort)
       scope.signal.removeEventListener('abort', onScopeAbort)
     }
   } catch (err: unknown) {
     if (localController.signal.aborted || params.signal?.aborted) {
-      return { status: 'cancelled', text: fullText }
+      return { status: 'cancelled', text: fullText, reason: readAbortReason(tracked, params.signal) }
     }
     const name = err && typeof err === 'object' && 'name' in err ? String((err as { name?: unknown }).name) : ''
     if (name === 'AbortError') {
-      return { status: 'cancelled', text: fullText }
+      return { status: 'cancelled', text: fullText, reason: readAbortReason(tracked, params.signal) }
     }
     const message = err instanceof Error ? err.message : 'Unable to generate travel plan'
     return { status: 'error', message, text: fullText }
   } finally {
     params.signal?.removeEventListener('abort', onExternalAbort)
-    activeControllers.delete(localController)
+    activeControllers.delete(tracked)
   }
 }
 
