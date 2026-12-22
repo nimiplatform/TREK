@@ -2,6 +2,8 @@ import React from 'react'
 import { MemoryRouter } from 'react-router'
 import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { http, HttpResponse } from 'msw'
+import { server } from '../helpers/msw/server'
 import { NIMI_CONNECTION_REQUIRED_REASON_CODE } from '@nimiplatform/app-shell'
 import apiClient, {
   assignmentsApi,
@@ -81,6 +83,57 @@ describe('TREK Nimi Local-First & AI Travel Concierge Adaptation', () => {
     await resetLocalBackendForTests()
     useTripStore.getState().resetTrip()
     mockGetNimiShell.mockReturnValue(null)
+  })
+
+  it('keeps TREK fetches local and passes host and external requests through unchanged', async () => {
+    const context = '/api/runtime-access/browser/v1/context'
+    server.use(
+      http.get(context, () => new HttpResponse(null, { status: 401 })),
+      http.get('/api/health-check', () => new HttpResponse(null, { status: 404 })),
+      http.get('https://outside.example/api/health', () => HttpResponse.text('external')),
+    )
+    expect((await fetch(context)).status).toBe(401)
+    expect((await fetch(new Request(new URL(context, location.href)))).status).toBe(401)
+    expect((await fetch('/api/health-check')).status).toBe(404)
+    expect(await (await fetch('https://outside.example/api/health')).text()).toBe('external')
+    expect(await (await fetch(new URL('/api/health', location.href))).json()).toMatchObject({ mode: 'local-first' })
+    expect(await (await fetch('/api/auth/ws-token', { method: 'POST' })).json()).toEqual({ token: null })
+  })
+
+  it('clears a timed visit when moved, even after editing the place and reloading, without changing another visit', async () => {
+    await assignmentsApi.create(1, 12, { place_id: 102 })
+    const store = useTripStore.getState()
+    await store.refreshPlaces(1)
+    await store.refreshDays(1)
+    await store.setAssignmentTimes(1, 11, 202, { place_time: null, end_time: null })
+    await store.reorderAssignments(1, 11, [202, 201, 203])
+    const moved = {
+      id: 202, order_index: 0, assignment_time: null, assignment_end_time: null,
+      place: { place_time: null, end_time: null },
+    }
+    expect(useTripStore.getState().assignments['11'][0]).toMatchObject(moved)
+    await store.updatePlace(1, 102, { name: 'Nishiki' })
+    expect(useTripStore.getState().assignments['11'][0]).toMatchObject(moved)
+
+    await reloadLocalWorkspaceFromPersistenceForTests()
+    const { days } = await daysApi.list(1)
+    expect(days[0].assignments[0]).toMatchObject(moved)
+    expect(days[1].assignments[3].place).toMatchObject({ name: 'Nishiki', place_time: '12:00', end_time: '14:00' })
+    expect((await placesApi.get(1, 102)).place.place_time).toBe('12:00')
+    const ics = await (await fetch('/api/trips/1/export.ics')).text()
+    expect(ics).toContain('DTSTART;VALUE=DATE:20261112\r\nDTEND;VALUE=DATE:20261113\r\nSUMMARY:Nishiki')
+  })
+
+  it('exports each KML pin in first-visit order followed by unscheduled places', async () => {
+    await assignmentsApi.reorder(1, 11, [202, 201, 203])
+    await assignmentsApi.create(1, 12, { place_id: 102 })
+    await assignmentsApi.delete(1, 12, 204)
+    const kml = await (await fetch('/api/trips/1/places/export.kml')).text()
+    const doc = new DOMParser().parseFromString(kml, 'application/xml')
+    const names = Array.from(doc.querySelectorAll('Placemark > name'), node => node.textContent)
+    expect(names).toHaveLength(11)
+    expect(names.slice(0, 2)).toEqual(['Nishiki Market', 'Kiyomizu-dera Temple'])
+    expect(names[names.length - 1]).toBe('Arashiyama Bamboo Grove')
   })
 
   it('seeds Kyoto & Osaka Autumn Trip locally and persists CRUD updates in Dexie without login wall or geolocation', async () => {

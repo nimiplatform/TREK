@@ -109,7 +109,16 @@ function addDaysIso(baseIso: string, offset: number): string {
   return dt.toISOString().slice(0, 10)
 }
 
-function makePlaceProjection(place: Place) {
+// Local visits copy the place's defaults on creation. An explicit null then
+// means this visit is untimed, even if another visit still uses the defaults.
+type VisitTimes = Pick<Assignment, 'assignment_time' | 'assignment_end_time'>
+
+export function localVisitTimes(place: Pick<Place, 'place_time' | 'end_time'>, visit: VisitTimes = {}) {
+  const { assignment_time = place.place_time ?? null, assignment_end_time = place.end_time ?? null } = visit
+  return { place_time: assignment_time, end_time: assignment_end_time }
+}
+
+function makePlaceProjection(place: Place, visit?: VisitTimes) {
   return {
     id: place.id,
     name: place.name,
@@ -120,8 +129,7 @@ function makePlaceProjection(place: Place) {
     category_id: place.category_id ?? null,
     price: place.price ?? null,
     currency: place.currency ?? null,
-    place_time: place.place_time ?? null,
-    end_time: place.end_time ?? null,
+    ...localVisitTimes(place, visit),
     duration_minutes: place.duration_minutes ?? null,
     notes: place.notes ?? null,
     image_url: place.image_url ?? null,
@@ -661,9 +669,10 @@ function buildTripIcsExport(state: WorkspaceState, trip: LocalTripRecord): strin
     for (const assignment of assignments) {
       const place = assignment.place
       if (!place) continue
-      const start = formatIcsDateTime(dayDate, assignment.assignment_time || place.place_time)
-      const end = assignment.assignment_end_time || place.end_time
-        ? formatIcsDateTime(dayDate, assignment.assignment_end_time || place.end_time)
+      const times = localVisitTimes(place, assignment)
+      const start = formatIcsDateTime(dayDate, times.place_time)
+      const end = times.end_time
+        ? formatIcsDateTime(dayDate, times.end_time)
         : start.isDateOnly
           ? formatIcsDateTime(addDaysIso(dayDate, 1), null)
           : start
@@ -771,9 +780,16 @@ function buildTripGpxExport(
 }
 
 function buildTripKmlExport(state: WorkspaceState, trip: LocalTripRecord): string | null {
+  // One pin per place, ordered by first visit. Unscheduled pins follow in pool order.
+  const rank = new Map<number, number>()
+  for (const day of state.days[trip.id]) {
+    for (const visit of [...(day.assignments || [])].sort((a, b) => a.order_index - b.order_index)) {
+      if (!rank.has(visit.place_id)) rank.set(visit.place_id, rank.size)
+    }
+  }
   const places = (state.places[trip.id] || []).filter(
     (p) => typeof p.lat === 'number' && typeof p.lng === 'number',
-  )
+  ).sort((a, b) => (rank.get(a.id) ?? rank.size) - (rank.get(b.id) ?? rank.size))
   if (places.length === 0) return null
   const placemarks = places.map((p) => {
     const desc = [p.address, p.description].filter(Boolean).join(' — ')
@@ -1286,7 +1302,7 @@ export async function handleLocalApiRequest(
               id: allocId(state),
               day_id: nextDayId,
               place_id: mappedPlaceId,
-              place: mappedPlace ? makePlaceProjection(mappedPlace) : a.place,
+              place: mappedPlace ? makePlaceProjection(mappedPlace, a) : a.place,
             }
           }),
           notes_items: (d.notes_items || []).map((n) => ({ ...JSON.parse(JSON.stringify(n)), id: allocId(state), day_id: nextDayId, trip_id: newId })),
@@ -1478,19 +1494,22 @@ export async function handleLocalApiRequest(
           const placeId = Number(body.place_id)
           const place = state.places[tripId].find((p) => p.id === placeId)
           if (!place) return notFound('Place not found')
+          const times = {
+            assignment_time: typeof body.place_time === 'string' ? body.place_time : (place.place_time ?? null),
+            assignment_end_time: typeof body.end_time === 'string' ? body.end_time : (place.end_time ?? null),
+          }
           const assignment: Assignment = {
             id: allocId(state),
             day_id: dayId,
             place_id: placeId,
             order_index: day.assignments.length,
             notes: typeof body.notes === 'string' ? body.notes : null,
-            assignment_time: typeof body.place_time === 'string' ? body.place_time : (place.place_time ?? null),
-            assignment_end_time: typeof body.end_time === 'string' ? body.end_time : (place.end_time ?? null),
+            ...times,
             end_day: false,
             route_excluded: false,
             participants: [],
             created_at: now,
-            place: makePlaceProjection(place),
+            place: makePlaceProjection(place, times),
           }
           day.assignments.push(assignment)
           mutated = true
@@ -1586,6 +1605,7 @@ export async function handleLocalApiRequest(
       if (action === 'time' && method === 'PUT') {
         if (body.place_time !== undefined) found.assignment_time = body.place_time ? String(body.place_time) : null
         if (body.end_time !== undefined) found.assignment_end_time = body.end_time ? String(body.end_time) : null
+        found.place = { ...found.place, ...localVisitTimes(found.place, found) }
         mutated = true
         return finish(ok({ assignment: found }))
       }
@@ -1695,10 +1715,9 @@ export async function handleLocalApiRequest(
           if (body.category_id !== undefined) {
             place.category = resolveCategory(state.categories, typeof body.category_id === 'number' ? body.category_id : null)
           }
-          const projection = makePlaceProjection(place)
           for (const d of state.days[tripId]) {
             for (const a of d.assignments || []) {
-              if (a.place_id === placeId) a.place = projection
+              if (a.place_id === placeId) a.place = makePlaceProjection(place, a)
             }
           }
           mutated = true
@@ -2236,7 +2255,20 @@ function buildAxiosResponse(
   }
 }
 
-let fetchPatched = false
+// TREK uses fetch directly for probes, exports and a few upstream server
+// features. Keep those local without claiming the host's /api namespace.
+function isTrekFetchPath(path: string): boolean {
+  return /^\/api\/health(?:\/features)?\/?$/.test(path)
+    || /^\/api\/auth\/(?:ws-token|logout|resource-token|oidc\/exchange)\/?$/.test(path)
+    || /^\/api\/trips\/\d+(?:\/|$)/.test(path)
+    || /^\/api\/(?:journeys\/\d+\/)?assistant(?:\/|$)/.test(path)
+    || /^\/api\/(?:routing\/valhalla|backup\/download)\//.test(path)
+    || path === '/api/notifications/push/subscriptions'
+    || path === '/api/admin/llm/local/pull'
+    || path === '/api/feed/user/token'
+}
+
+let localBackendInstalled = false
 
 export function installLocalBackendAdapter(client: AxiosInstance): void {
   const adapter: AxiosAdapter = async (config) => {
@@ -2271,10 +2303,8 @@ export function installLocalBackendAdapter(client: AxiosInstance): void {
 
   client.defaults.adapter = adapter
 
-  // Intercept relative `/api/*` browser fetch() calls (e.g. connectivity /api/health probe)
-  // while passing `/__nimi/*` and external URLs straight through to native fetch.
-  if (typeof window !== 'undefined' && typeof window.fetch === 'function' && !fetchPatched) {
-    fetchPatched = true
+  if (typeof window !== 'undefined' && typeof window.fetch === 'function' && !localBackendInstalled) {
+    localBackendInstalled = true
     const nativeFetch = window.fetch.bind(window)
     window.fetch = async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
       const urlStr = typeof input === 'string'
@@ -2282,15 +2312,10 @@ export function installLocalBackendAdapter(client: AxiosInstance): void {
         : input instanceof URL
           ? input.href
           : input.url
-      const isRelativeApi = urlStr.startsWith('/api/') || urlStr === '/api'
-      const isSameOriginApi =
-        typeof location !== 'undefined' &&
-        location.origin &&
-        urlStr.startsWith(`${location.origin}/api/`)
-
-      if (isRelativeApi || isSameOriginApi) {
+      const url = new URL(urlStr, window.location.href)
+      if (url.protocol === location.protocol && url.host === location.host && isTrekFetchPath(url.pathname)) {
         const method = init?.method || (typeof input !== 'string' && !(input instanceof URL) ? input.method : 'GET') || 'GET'
-        const result = await handleLocalApiRequest(method, urlStr, init?.body)
+        const result = await handleLocalApiRequest(method, url.pathname + url.search, init?.body)
         if (result.rawBody !== undefined) {
           return new Response(result.rawBody, {
             status: result.status,
@@ -2308,7 +2333,7 @@ export function installLocalBackendAdapter(client: AxiosInstance): void {
 }
 
 export function isLocalFirstMode(): boolean {
-  return true
+  return localBackendInstalled
 }
 
 export { axios }

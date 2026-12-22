@@ -4,6 +4,7 @@ import type { StoreApi } from 'zustand'
 import type { TripStoreState } from '../tripStore'
 import type { Place, Assignment } from '../../types'
 import { getApiErrorMessage } from '../../types'
+import { isLocalFirstMode, localVisitTimes } from '../../nimi/localBackend'
 
 type SetState = StoreApi<TripStoreState>['setState']
 type GetState = StoreApi<TripStoreState>['getState']
@@ -21,10 +22,10 @@ export interface PlacesSlice {
 }
 
 /**
- * Swap the pool place embedded in an assignment, resolving its times the way
- * the server does.
+ * Swap the pool place embedded in an assignment. Local visits copy defaults
+ * when created, so a cleared visit stays untimed even after a pool edit.
  *
- * The embedded copy is a projection, not the pool row: assignments.service
+ * With the upstream server, assignments.service
  * selects COALESCE(da.assignment_time, p.place_time). So a per-stop override
  * wins and has to survive a pool edit, and where there is no override the pool
  * time is what the day card shows - which means a pool edit must reach it.
@@ -36,14 +37,11 @@ export interface PlacesSlice {
  * the first place.
  */
 export function mergeAssignmentPlace(a: Assignment, place: Place): Assignment {
-  return {
-    ...a,
-    place: {
-      ...place,
-      place_time: a.assignment_time ?? place.place_time,
-      end_time: a.assignment_end_time ?? place.end_time,
-    },
+  const times = isLocalFirstMode() ? localVisitTimes(place, a) : {
+    place_time: a.assignment_time ?? place.place_time,
+    end_time: a.assignment_end_time ?? place.end_time,
   }
+  return { ...a, place: { ...place, ...times } }
 }
 
 /** Replace a place in the pool and in every day-assignment that embeds it,
