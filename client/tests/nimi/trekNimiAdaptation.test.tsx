@@ -30,7 +30,6 @@ import {
   getActiveNimiViewKey,
   isConciergeSlotReady,
   isNimiSessionRevoked,
-  NIMI_REVOCATION_REASON_CODES,
   resetConciergeRuntimeForTests,
   resolveStableNimiViewKey,
   runConciergeStream,
@@ -439,7 +438,7 @@ describe('TREK Nimi Local-First & AI Travel Concierge Adaptation', () => {
     shell.remove()
   })
 
-  it('honors 0.27 distinct viewKey domains (identity-1, web-1-1, connection-1 -> connection-2), Desktop webView:null consistency, all 6 revocation codes, and nimi:state-change-only explicit signed-out', async () => {
+  it('honors 0.27 distinct viewKey domains (identity-1, web-1-1, connection-1 -> connection-2), Desktop view:null consistency, Shell revocation, and nimi:state-change-only explicit signed-out', async () => {
     const shell = document.createElement('nimi-shell') as HTMLElement & {
       snapshot?: Record<string, unknown>
       scope?: Record<string, unknown> | null
@@ -449,20 +448,22 @@ describe('TREK Nimi Local-First & AI Travel Concierge Adaptation', () => {
     const scopeConn3 = createMockScope(async () => ({ cancel: vi.fn(), async *[Symbol.asyncIterator]() {} }), 'connection-3').scope
 
     // Hosted Web snapshot with realistic distinct 0.27.0 keys:
-    // identity.viewKey = 'identity-1', webView.viewKey = 'web-1-1', scope.viewKey = 'connection-1'
+    // identity.viewKey = 'identity-1', view.viewKey = 'web-1-1', scope.viewKey = 'connection-1'
     shell.snapshot = {
+      webView: null,
+      pendingRevocation: false,
       identity: { status: 'signed-in', user: { displayName: 'Alice' }, viewKey: 'identity-1', signal: new AbortController().signal },
       runtime: { status: 'connected', scope: scopeConn1 },
       busy: 'none',
       issue: null,
-      pendingRevocation: false,
-      webView: { viewKey: 'web-1-1', scope: scopeConn1 },
+      revoked: false,
+      view: { viewKey: 'web-1-1', scope: scopeConn1 },
     }
     shell.scope = scopeConn1
     document.body.appendChild(shell)
     mockGetNimiShell.mockReturnValue(shell)
 
-    // Unified resolveStableNimiViewKey: detail.viewKey ?? snapshot?.webView?.viewKey ?? scope?.viewKey ?? null
+    // Unified resolveStableNimiViewKey: detail.viewKey ?? snapshot?.view?.viewKey ?? scope?.viewKey ?? null
     expect(resolveStableNimiViewKey(shell as never, { scope: scopeConn1 as never })).toBe('web-1-1')
     expect(
       resolveStableNimiViewKey(shell as never, {
@@ -489,7 +490,7 @@ describe('TREK Nimi Local-First & AI Travel Concierge Adaptation', () => {
     shell.snapshot = {
       ...shell.snapshot,
       runtime: { status: 'recovering' },
-      webView: { viewKey: 'web-1-1', scope: null },
+      view: { viewKey: 'web-1-1', scope: null },
     }
     shell.scope = null
     shell.dispatchEvent(
@@ -503,7 +504,7 @@ describe('TREK Nimi Local-First & AI Travel Concierge Adaptation', () => {
     shell.snapshot = {
       ...shell.snapshot,
       runtime: { status: 'connected', scope: scopeConn2 },
-      webView: { viewKey: 'web-1-1', scope: scopeConn2 },
+      view: { viewKey: 'web-1-1', scope: scopeConn2 },
     }
     shell.scope = scopeConn2
     shell.dispatchEvent(
@@ -517,12 +518,14 @@ describe('TREK Nimi Local-First & AI Travel Concierge Adaptation', () => {
 
     // 2. Cross-account viewKey switch (web-1-1 -> web-2-1, identity-1 -> identity-2) MUST clear Alice's private draft!
     shell.snapshot = {
+      webView: null,
+      pendingRevocation: false,
       identity: { status: 'signed-in', user: { displayName: 'Bob' }, viewKey: 'identity-2', signal: new AbortController().signal },
       runtime: { status: 'connected', scope: scopeConn3 },
       busy: 'none',
       issue: null,
-      pendingRevocation: false,
-      webView: { viewKey: 'web-2-1', scope: scopeConn3 },
+      revoked: false,
+      view: { viewKey: 'web-2-1', scope: scopeConn3 },
     }
     shell.scope = scopeConn3
     shell.dispatchEvent(
@@ -538,12 +541,14 @@ describe('TREK Nimi Local-First & AI Travel Concierge Adaptation', () => {
 
     // 3. manual-disconnect followed by nimi:state-change-ONLY explicit signed-out (NO nimi:scope-change emitted!)
     shell.snapshot = {
+      webView: null,
+      pendingRevocation: false,
       identity: { status: 'signed-in', user: { displayName: 'Bob' }, viewKey: 'identity-2', signal: new AbortController().signal },
       runtime: { status: 'disconnected', reason: 'manual-disconnect' },
       busy: 'none',
       issue: null,
-      pendingRevocation: false,
-      webView: null,
+      revoked: false,
+      view: null,
     }
     shell.scope = null
     shell.dispatchEvent(
@@ -561,12 +566,14 @@ describe('TREK Nimi Local-First & AI Travel Concierge Adaptation', () => {
 
     // Explicit signed-out fires ONLY nimi:state-change (scope & viewKey were already null)
     shell.snapshot = {
+      webView: null,
+      pendingRevocation: false,
       identity: { status: 'signed-out' },
       runtime: { status: 'disconnected', reason: 'signed-out' },
       busy: 'none',
       issue: null,
-      pendingRevocation: false,
-      webView: null,
+      revoked: false,
+      view: null,
     }
     shell.dispatchEvent(new CustomEvent('nimi:state-change', { detail: { snapshot: shell.snapshot } }))
     await waitFor(() => {
@@ -574,28 +581,22 @@ describe('TREK Nimi Local-First & AI Travel Concierge Adaptation', () => {
     })
     expect(getActiveNimiViewKey()).toBeNull()
 
-    // 4. All 6 @nimiplatform/app-shell@0.27.0 revocation reason codes + pendingRevocation checked BEFORE signed-out;
+    // 4. Shell revocation + revoked checked BEFORE signed-out;
     //    followed by nimi:state-change-ONLY explicit signed-out clearing revocation latch & banner!
-    expect(Array.from(NIMI_REVOCATION_REASON_CODES)).toEqual([
-      'RUNTIME_CLIENT_SOURCE_PAUSED',
-      'RUNTIME_CLIENT_NOT_ADMITTED',
-      'SOURCE_NOT_ALLOWED',
-      'RUNTIME_CLIENT_CONTEXT_INVALID',
-      'PRIMARY_RUNTIME_BINDING_CHANGED',
-      'RUNTIME_CLIENT_SOURCE_CHANGED',
-    ])
 
-    for (const code of NIMI_REVOCATION_REASON_CODES) {
+    for (const code of ['SHELL_ACCESS_REVOKED']) {
       fireEvent.change(screen.getByTestId('nimi-trek-prompt'), {
         target: { value: `Draft before ${code}` },
       })
       shell.snapshot = {
+        webView: null,
+        pendingRevocation: false,
         identity: { status: 'signed-out' },
         runtime: { status: 'disconnected', reason: 'signed-out' },
         busy: 'none',
         issue: { area: 'runtime', message: `Revoked: ${code}`, reasonCode: code },
-        pendingRevocation: false,
-        webView: null,
+        revoked: true,
+        view: null,
       }
       shell.dispatchEvent(new CustomEvent('nimi:state-change', { detail: { snapshot: shell.snapshot } }))
       await waitFor(() => {
@@ -605,26 +606,30 @@ describe('TREK Nimi Local-First & AI Travel Concierge Adaptation', () => {
         expect(screen.getByTestId('nimi-trek-prompt')).toHaveValue('')
       })
 
-      // Intermediate pendingRevocation=true snapshot during sign-out keeps revocation latched
+      // Intermediate revoked=true snapshot during sign-out keeps revocation latched
       shell.snapshot = {
+        webView: null,
+        pendingRevocation: false,
         identity: { status: 'signed-out' },
         runtime: { status: 'disconnected', reason: 'signed-out' },
         busy: 'sign-out',
         issue: null,
-        pendingRevocation: true,
-        webView: null,
+        revoked: true,
+        view: null,
       }
       shell.dispatchEvent(new CustomEvent('nimi:state-change', { detail: { snapshot: shell.snapshot } }))
       expect(isNimiSessionRevoked()).toBe(true)
 
       // Final nimi:state-change-ONLY explicit signed-out clears revocation latch & banner
       shell.snapshot = {
+        webView: null,
+        pendingRevocation: false,
         identity: { status: 'signed-out' },
         runtime: { status: 'disconnected', reason: 'signed-out' },
         busy: 'none',
         issue: null,
-        pendingRevocation: false,
-        webView: null,
+        revoked: false,
+        view: null,
       }
       shell.dispatchEvent(new CustomEvent('nimi:state-change', { detail: { snapshot: shell.snapshot } }))
       await waitFor(() => {
@@ -637,23 +642,27 @@ describe('TREK Nimi Local-First & AI Travel Concierge Adaptation', () => {
     //    MUST keep revocation latched until explicit signed-out arrives via nimi:state-change!
     shell.dispatchEvent(new CustomEvent('nimi:revoked', { detail: {} }))
     shell.snapshot = {
+      webView: null,
+      pendingRevocation: false,
       identity: { status: 'signed-out' },
       runtime: { status: 'disconnected' },
       busy: 'none',
       issue: null,
-      pendingRevocation: false,
-      webView: null,
+      revoked: false,
+      view: null,
     }
     shell.dispatchEvent(new CustomEvent('nimi:state-change', { detail: { snapshot: shell.snapshot } }))
     expect(isNimiSessionRevoked()).toBe(true)
 
     shell.snapshot = {
+      webView: null,
+      pendingRevocation: false,
       identity: { status: 'signed-out' },
       runtime: { status: 'disconnected', reason: 'signed-out' },
       busy: 'none',
       issue: null,
-      pendingRevocation: false,
-      webView: null,
+      revoked: false,
+      view: null,
     }
     shell.dispatchEvent(new CustomEvent('nimi:state-change', { detail: { snapshot: shell.snapshot } }))
     await waitFor(() => {
@@ -665,12 +674,14 @@ describe('TREK Nimi Local-First & AI Travel Concierge Adaptation', () => {
       target: { value: 'Guest unsent Hakone draft' },
     })
     shell.snapshot = {
+      webView: null,
+      pendingRevocation: false,
       identity: { status: 'signed-out' },
       runtime: { status: 'disconnected' },
       busy: 'none',
       issue: null,
-      pendingRevocation: false,
-      webView: null,
+      revoked: false,
+      view: null,
     }
     shell.dispatchEvent(new CustomEvent('nimi:state-change', { detail: { snapshot: shell.snapshot } }))
     expect(screen.getByTestId('nimi-trek-prompt')).toHaveValue('Guest unsent Hakone draft')
@@ -683,21 +694,23 @@ describe('TREK Nimi Local-First & AI Travel Concierge Adaptation', () => {
     shell.remove()
   })
 
-  it('keeps Desktop (webView: null) viewKey consistent across nimi:scope-change and same-tick nimi:state-change without spurious clears', async () => {
+  it('keeps Desktop (scope-backed view) viewKey consistent across nimi:scope-change and same-tick nimi:state-change without spurious clears', async () => {
     const shell = document.createElement('nimi-shell') as HTMLElement & {
       snapshot?: Record<string, unknown>
       scope?: Record<string, unknown> | null
     }
     const desktopConn1 = createMockScope(async () => ({ cancel: vi.fn(), async *[Symbol.asyncIterator]() {} }), 'connection-1').scope
 
-    // Desktop managed-web snapshot: webView is null, identity.viewKey is 'identity-1', scope.viewKey is 'connection-1'
+    // Desktop managed-web snapshot: view is null, identity.viewKey is 'identity-1', scope.viewKey is 'connection-1'
     shell.snapshot = {
+      webView: null,
+      pendingRevocation: false,
       identity: { status: 'signed-in', user: { displayName: 'Desktop User' }, viewKey: 'identity-1', signal: new AbortController().signal },
       runtime: { status: 'connected', scope: desktopConn1 },
       busy: 'none',
       issue: null,
-      pendingRevocation: false,
-      webView: null,
+      revoked: false,
+      view: { viewKey: desktopConn1.viewKey, scope: desktopConn1 },
     }
     shell.scope = desktopConn1
     document.body.appendChild(shell)

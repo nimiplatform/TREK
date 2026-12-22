@@ -1,5 +1,5 @@
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -59,6 +59,7 @@ for (const excludedPath of [
   'sw-push.js',
   'registerSW.js',
   'shell-guard.js',
+  'native-handoff.js',
   'help-media',
   '__nimi',
 ]) {
@@ -83,10 +84,15 @@ if (typeof bundleVersion !== 'string' || !bundleVersion.trim()) {
   throw new Error('nimi-web-bundle.json is missing a valid version.');
 }
 
+const themeBoot = `_releases/${bundleVersion}/theme-boot.js`;
+renameSync(path.join(outDir, 'theme-boot.js'), path.join(outDir, themeBoot));
+const html = readFileSync(indexHtmlPath, 'utf8').replace('src="/theme-boot.js"', `src="/${themeBoot}"`);
+writeFileSync(indexHtmlPath, html);
+
 const requiredPaths = [
   `_releases/${bundleVersion}/assets`,
   `_releases/${bundleVersion}/app-icon.png`,
-  'theme-boot.js',
+  themeBoot,
 ];
 
 for (const rel of requiredPaths) {

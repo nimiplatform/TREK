@@ -46,32 +46,16 @@ let scopeListenerAttached = false
 let currentScope: NimiAppScope | null = null
 let hadSignedInIdentity = false
 
-/**
- * Canonical revocation / pause reason codes defined by `@nimiplatform/app-shell@0.27.0`.
- */
-export const NIMI_REVOCATION_REASON_CODES = new Set<string>([
-  'RUNTIME_CLIENT_SOURCE_PAUSED',
-  'RUNTIME_CLIENT_NOT_ADMITTED',
-  'SOURCE_NOT_ALLOWED',
-  'RUNTIME_CLIENT_CONTEXT_INVALID',
-  'PRIMARY_RUNTIME_BINDING_CHANGED',
-  'RUNTIME_CLIENT_SOURCE_CHANGED',
-])
-
-export function isNimiRevocationReasonCode(reasonCode: unknown): boolean {
-  return typeof reasonCode === 'string' && NIMI_REVOCATION_REASON_CODES.has(reasonCode)
-}
-
 function normalizeViewKey(value: unknown): string | null {
   return typeof value === 'string' && value.trim().length > 0 ? value.trim() : null
 }
 
 /**
- * Unified stable view key resolver aligned with `@nimiplatform/app-shell@0.27.0`:
- *   `detail.viewKey ?? snapshot?.webView?.viewKey ?? scope?.viewKey ?? null`
- * Never mixes `identity.viewKey` (`identity-*`) with `webView.viewKey` (`web-*-*`)
+ * Unified stable view key resolver aligned with `@nimiplatform/app-shell@0.28.0`:
+ *   `detail.viewKey ?? snapshot?.view?.viewKey ?? scope?.viewKey ?? null`
+ * Never mixes `identity.viewKey` (`identity-*`) with `view.viewKey` (`web-*-*`)
  * or `scope.viewKey` (`connection-*`), keeping Hosted Web (`web-*-*`) stable across
- * connection churn (`connection-1 -> connection-2`) and Desktop (`webView === null`)
+ * connection churn (`connection-1 -> connection-2`) and Desktop
  * consistent across `nimi:scope-change` and same-tick `nimi:state-change`.
  */
 export function resolveStableNimiViewKey(
@@ -84,10 +68,10 @@ export function resolveStableNimiViewKey(
       ? detail.scope
       : snapshot?.runtime?.status === 'connected'
         ? snapshot.runtime.scope
-        : (snapshot?.webView?.scope ?? shell?.scope ?? null)
+        : (snapshot?.view?.scope ?? shell?.scope ?? null)
   return (
     normalizeViewKey(detail?.viewKey) ??
-    normalizeViewKey(snapshot?.webView?.viewKey) ??
+    normalizeViewKey(snapshot?.view?.viewKey) ??
     normalizeViewKey(scope?.viewKey) ??
     null
   )
@@ -161,9 +145,9 @@ function handleRevocation(reasonCode?: string | null): void {
 function syncFromSnapshot(shell: NimiShellElement | null, snapshot: NimiAppSessionSnapshot | null): void {
   if (!snapshot) return
 
-  // 1. Check pendingRevocation and all 6 @nimiplatform/app-shell@0.27.0 revocation reason codes FIRST.
+  // A revoked session takes precedence over connection and sign-out events.
   const issueReasonCode = snapshot.issue?.reasonCode ?? null
-  if (snapshot.pendingRevocation || isNimiRevocationReasonCode(issueReasonCode)) {
+  if (snapshot.revoked) {
     handleRevocation(issueReasonCode)
     return
   }
@@ -212,7 +196,7 @@ function syncFromSnapshot(shell: NimiShellElement | null, snapshot: NimiAppSessi
     const disconnectReason =
       snapshot.runtime.status === 'disconnected' ? snapshot.runtime.reason || 'disconnected' : 'unavailable'
     cancelActiveConciergeStreams(disconnectReason)
-    if (!snapshot.webView?.viewKey) {
+    if (!snapshot.view?.viewKey) {
       const store = useConciergeStore.getState()
       if (store.activeViewKey || store.lastAccountViewKey || store.output) {
         store.clearSessionState({ preserveRevoked: true, preserveViewKey: false })
@@ -295,8 +279,7 @@ export function attachNimiLifecycleListeners(root?: ParentNode): () => void {
     currentScope = nextScope
     hadSignedInIdentity = true
     if (
-      !activeShell?.snapshot?.pendingRevocation &&
-      !isNimiRevocationReasonCode(activeShell?.snapshot?.issue?.reasonCode)
+      !activeShell?.snapshot?.revoked
     ) {
       useConciergeStore.getState().setRevoked(false, null)
     }
