@@ -10,10 +10,10 @@ carriers:
 locales:
   en:
     display_name: TREK
-    summary: Local-first travel planner for day-by-day itineraries, interactive maps, packing checklists, budgets, and AI trip planning.
+    summary: Plan daily stops, check what is packed and track trip costs in your browser. Explore the sample itinerary for Kyoto and Osaka before building your own.
   zh:
     display_name: TREK
-    summary: 本地优先的旅行规划应用，支持逐日行程、交互式地图、打包清单、预算管理与 AI 旅行顾问规划。
+    summary: 按天安排停靠地点，核对行李，记录旅费。可以先试用京都和大阪的示例行程，再着手规划自己的旅行。
 surface_tone: auto
 access_mode: guest-preview
 app_access:
@@ -45,6 +45,70 @@ metadata:
   author: TREK / Nimi Platform Adaptation
   homepage_url: https://github.com/nimiplatform/TREK
   support_url: https://github.com/nimiplatform/TREK/issues
+  storefront:
+    schema_version: 2
+    default_locale: en
+    primary_genre: lifestyle
+    tag_ids:
+      - local-first
+    brand:
+      accent_color: "#246575"
+      surface_tone: light
+    locales:
+      en:
+        tagline: Plan the stops, pack the bag and follow the budget.
+        highlights:
+          - id: total
+            title: Review trip costs
+            description: Adjust a single expense and review the updated total across the trip. Use the category breakdown to see where the money goes.
+            showcase_id: total
+      zh:
+        tagline: 从每天去哪儿，到行李带什么、旅费花多少。
+        highlights:
+          - id: total
+            title: 核对旅行费用
+            description: 修改一笔支出，查看整趟旅行的新总额，还能按类别核对住宿、餐饮和购物等花费。
+            showcase_id: total
+    media:
+      capsule_wide:
+        default: storefront/capsule.png
+        alt:
+          en: TREK above a mountain trail with a dashed route and a destination pin.
+          zh: TREK 字标与群山间的虚线路线和目的地图钉。
+      hero_banner:
+        default: storefront/capsule.png
+        alt:
+          en: TREK above a mountain trail with a dashed route and a destination pin.
+          zh: TREK 字标与群山间的虚线路线和目的地图钉。
+      showcase:
+        - id: packing
+          kind: poster
+          target_carrier: hosted-web
+          is_fictional_sample: true
+          default: storefront/packing.png
+          title:
+            en: Check the packing list
+            zh: 核对行李清单
+          caption:
+            en: The Kyoto and Osaka sample groups eight items by category, with two already packed.
+            zh: 京都和大阪示例行程的 8 件物品按类别分组，已有 2 件勾选为已打包。
+          alt:
+            en: Packing list with documents, clothing, essentials and electronics in separate groups.
+            zh: 行李清单分成证件、衣物、必需品和电子用品四组。
+        - id: total
+          kind: poster
+          target_carrier: hosted-web
+          is_fictional_sample: true
+          default: storefront/total.png
+          title:
+            en: Review trip costs
+            zh: 核对旅行费用
+          caption:
+            en: Editing the sample souvenir expense to ¥8,800 brings the trip total to ¥111,500.
+            zh: 将示例中的纪念品支出改为 8,800 日元后，行程总费用变为 111,500 日元。
+          alt:
+            en: Costs shows five sample expenses and a category breakdown in Japanese yen.
+            zh: 费用页列出 5 笔示例支出和按类别统计的日元金额。
 local_development:
   electron:
     renderer_origin: http://127.0.0.1:4432

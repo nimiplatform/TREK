@@ -1,32 +1,19 @@
 # TREK
 
-TREK is a local-first travel planner for organizing trips, day-by-day itineraries, places on interactive maps, packing checklists, trip budgets, to-dos, and reservations.
+Plan daily stops, check what is packed and track trip costs in your browser. Explore the sample itinerary for Kyoto and Osaka before building your own.
 
-## First Steps
+## Try it on Hosted Web
 
-1. Open TREK to explore the pre-loaded starter trip (**Kyoto & Osaka Autumn Trip**) with day-by-day stops, map coordinates, packing items, and budget entries—no server or account login required.
-2. Switch between **Plan**, **Lists** (Packing & To-Do), **Costs**, **Bookings**, and **Dashboard** to edit stops, check off packed gear, track expenses, or create new trips.
-3. Click **AI Concierge** in the top navigation bar to generate a custom day-by-day itinerary or smart packing recommendations grounded in your active trip, then click **Apply to Trip** to insert the generated days, places, and packing items directly into your trip.
+1. Open **Kyoto & Osaka Autumn Trip** without signing in. Under **Plan**, move a stop up the list. If the stop has a fixed time, confirm whether to remove it.
+2. Open **Lists** to review the packing checklist. Switch to **Costs**, edit an expense and save it to update the total.
+3. Use **Export** to keep a KML copy of the places in itinerary order. This file contains location data.
 
-## AI Setup and Connection
+## Data and limits
 
-- Browsing, editing, creating trips, maps, packing lists, and budgets work immediately in guest preview with no sign-in required.
-- AI generation uses your Nimi Runtime via the `concierge` (`text.generate`) model slot. When you click **Generate** or select the model pill while disconnected or before configuring a model, Nimi Center opens so you can connect your Nimi PC or choose a model.
+Trips and expenses stay in this browser. Keep copies of important information before clearing site data. Review location and financial details before sharing exports. Online maps and exchange rates depend on external providers. This personal planner does not make reservations or provide live group editing.
 
-## Data Storage and Privacy
+The optional trip assistant requires sign-in, a connected Nimi PC and a configured model. Its request includes your prompt and a summary of the active trip.
 
-- Your trips, days, places, assignments, packing lists, budgets, to-dos, and preferences are stored locally in your browser's IndexedDB (`Dexie`) on this device.
-- No TREK backend server, database, or cloud account is required.
-- When you invoke the AI Travel Concierge, only your prompt and a concise summary of the active trip context are sent to your configured Nimi Runtime model.
-- Map tiles are fetched from public map tile providers when online.
+## Help
 
-## Limitations
-
-- Real-time multi-user server collaboration, server-side OAuth/MCP integrations, email ingestion, and self-hosted backup jobs from upstream self-hosted TREK are not active in this local-first browser edition.
-- Place geocoding without an external key uses built-in local search and manual coordinates.
-
-## Help and Source
-
-- Upstream project: https://github.com/liketrek/TREK
-- Nimi adaptation repository and issue tracker: https://github.com/nimiplatform/TREK/issues
-- License: GNU Affero General Public License v3.0 (https://www.gnu.org/licenses/agpl-3.0.html)
+[Report an issue](https://github.com/nimiplatform/TREK/issues) · [Upstream project](https://github.com/liketrek/TREK)
