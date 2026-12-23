@@ -29,7 +29,7 @@
     "build:web:release": "pnpm --filter @trek/shared build && node scripts/build-web-release.mjs",
     "typecheck": "pnpm --filter @trek/shared build && pnpm --filter @trek/shared typecheck && pnpm --filter @trek/client typecheck",
     "build:upstream": "npm run build --workspace=shared && npm run build --workspace=server && npm run build --workspace=client",
-    "test:app": "pnpm --filter @trek/client exec vitest run tests/nimi",
+    "test:app": "pnpm run build:shared && pnpm --filter @trek/client exec vitest run tests/nimi",
     "test": "pnpm run test:app",
     "test:cov": "npm run test:coverage --workspace=shared && npm run test:coverage --workspace=server && npm run test:coverage --workspace=client && npm run test:coverage --prefix plugin-sdk",
     "test:e2e": "npm run test:e2e --workspace=server",
