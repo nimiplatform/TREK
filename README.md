@@ -1,3 +1,9 @@
+> **Independent Nimi adaptation** of [liketrek/TREK](https://github.com/liketrek/TREK)
+>
+> Nimi maintains this unofficial fork. No upstream endorsement is implied. [Report issues with this version to Nimi](https://github.com/nimiplatform/TREK/issues).
+>
+> Upstream maintainers are welcome to take over the integration. We honor requests to remove it even when the license allows continued use. [Adaptation policy](https://github.com/nimiplatform/nimi/blob/main/OPEN_SOURCE_ADAPTATIONS.md) · [ecosystem@nimi.ai](mailto:ecosystem@nimi.ai)
+
 > **Nimi App Adaptation (`io.github.nimiplatform.trek`)**
 > Adapted from upstream [`liketrek/TREK`](https://github.com/liketrek/TREK) at baseline commit `b97d3b49042e5c031209817565166ecee6ff2e6d` (AGPL-3.0) for Nimi (`managed-web` + `web`) with a local-first Dexie IndexedDB workspace and on-demand Nimi AI Travel Concierge (`concierge` / `text.generate`).
 
